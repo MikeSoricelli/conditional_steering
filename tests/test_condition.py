@@ -68,3 +68,56 @@ def test_config_roundtrip_json():
     cfg = ConditionConfig(layer=3, threshold=0.25, direction="<", f1=0.8)
     d = json.loads(json.dumps(cfg.to_dict()))
     assert ConditionConfig.from_dict(d) == cfg
+
+
+def test_search_imbalanced_perfect_separation():
+    n, L, d = 100, 2, 4
+    vec = torch.zeros(L, d)
+    vec[:, 0] = 1.0
+    acts = torch.randn(n, L, d) * 0.01
+    acts[:, :, 0] = torch.linspace(0.0, 0.5, n)[:, None]  # uninformative-ish
+    acts[:, 1, 0] = 1.0
+    acts[:, 1, 1] = torch.linspace(-0.5, 0.5, n)  # cosine increases with index
+    labels = torch.zeros(n, dtype=torch.bool)
+    labels[-1] = True
+    cfg = search_condition(acts, labels, vec, layers=[1])
+    assert cfg.f1 == 1.0
+    assert cfg.direction == ">"
+
+
+def test_tie_break_lowest_layer():
+    acts, labels, vec = _synthetic()
+    # layer 3 separates even more strongly (larger margin) than layer 1; both perfect
+    acts = acts.clone()
+    vec = vec.clone()
+    vec[1] = vec[2]
+    acts[:, 1] = acts[:, 2]
+    acts[:, 3] = acts[:, 2] * 2
+    vec[3] = vec[2]
+    cfg = search_condition(acts, labels, vec, layers=[1, 2, 3])
+    assert cfg.f1 == 1.0
+    assert cfg.layer == 1
+
+
+def test_zero_positive_predictions_f1_zero():
+    n, L, d = 6, 1, 3
+    acts = torch.ones(n, L, d)  # constant scores -> no strict > or < predictions
+    vec = torch.ones(L, d)
+    labels = torch.tensor([True, False, True, False, False, True])
+    cfg = search_condition(acts, labels, vec)
+    assert cfg.f1 == 0.0
+
+
+def test_from_dict_rejects_bad_direction():
+    import pytest
+
+    with pytest.raises(ValueError):
+        ConditionConfig.from_dict({"layer": 0, "threshold": 0.0, "direction": "=", "f1": 0.0})
+
+
+def test_empty_layers_raises():
+    import pytest
+
+    acts, labels, vec = _synthetic()
+    with pytest.raises(ValueError):
+        search_condition(acts, labels, vec, layers=[])

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from typing import Literal
 
 import torch
@@ -19,10 +19,17 @@ class ConditionConfig:
     f1: float
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        return {
+            "layer": int(self.layer),
+            "threshold": float(self.threshold),
+            "direction": str(self.direction),
+            "f1": float(self.f1),
+        }
 
     @classmethod
     def from_dict(cls, d: dict) -> "ConditionConfig":
+        if d["direction"] not in (">", "<"):
+            raise ValueError(f"direction must be '>' or '<', got {d['direction']!r}")
         return cls(
             layer=int(d["layer"]),
             threshold=float(d["threshold"]),
@@ -54,8 +61,10 @@ def search_condition(
 ) -> ConditionConfig:
     """Grid-search (layer, direction, threshold) maximizing F1 of `fires` vs `labels`.
 
-    Positives are in-condition examples. Candidate thresholds are `n_thresholds`
-    interior quantiles of that layer's scores. F1 with zero predicted positives
+    Positives are in-condition examples. Candidate thresholds are
+    midpoints between adjacent sorted unique scores of that layer (exact search)
+    when it has at most 2000 unique scores, otherwise `n_thresholds` interior
+    quantiles of the scores (a single unique score is used as the threshold). F1 with zero predicted positives
     is 0. Tie-breaking among candidates with equal best F1: lowest layer first;
     within that layer, the candidate whose threshold has the largest margin
     (minimum absolute distance to any score at that layer); remaining ties keep
@@ -65,6 +74,8 @@ def search_condition(
     labels = labels.bool()
     n_pos = int(labels.sum())
     layer_list = sorted(layers) if layers is not None else list(range(scores.shape[1]))
+    if not layer_list:
+        raise ValueError("layers must be non-empty")
     qs = torch.linspace(0, 1, n_thresholds + 2)[1:-1]
 
     best_key: tuple[float, float] | None = None  # (f1, margin) within best layer
@@ -72,7 +83,11 @@ def search_condition(
     eps = 1e-9
     for layer in layer_list:
         s = scores[:, layer]
-        ts = torch.unique(torch.quantile(s, qs.to(s.dtype)))
+        u = torch.unique(s)  # sorted
+        if len(u) <= 2000:
+            ts = (u[:-1] + u[1:]) / 2 if len(u) > 1 else u
+        else:
+            ts = torch.unique(torch.quantile(s, qs.to(s.dtype)))
         margins = (s[:, None] - ts[None, :]).abs().min(dim=0).values
         for direction in (">", "<"):
             pred = s[:, None] > ts[None, :] if direction == ">" else s[:, None] < ts[None, :]
@@ -89,5 +104,5 @@ def search_condition(
                 ):
                     best_key = key
                     best = ConditionConfig(layer, float(ts[i]), direction, key[0])
-    assert best is not None
+    assert best is not None  # layer_list is non-empty
     return best
