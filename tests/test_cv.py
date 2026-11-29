@@ -56,3 +56,12 @@ def test_invalid_inputs():
         make_folds(items, k=1)
     with pytest.raises(ValueError):
         make_folds(items + [items[0]], k=5)
+
+
+def test_borderline_spread():
+    items = _items()
+    border = {i.id for i in items if i.borderline}
+    counts = [len(border & set(test)) for _, test in make_folds(items, k=5, seed=0)]
+    mean = len(border) / 5
+    assert min(counts) >= 1
+    assert all(abs(c - mean) <= 1 for c in counts), counts

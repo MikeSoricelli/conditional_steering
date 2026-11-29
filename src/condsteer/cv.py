@@ -21,7 +21,7 @@ def make_folds(
     groups = [it.group_id for it in items]
     splitter = StratifiedGroupKFold(n_splits=k, shuffle=True, random_state=seed)
     folds = []
-    for train_idx, test_idx in splitter.split(ids, strata, groups):
+    for train_idx, test_idx in splitter.split(range(len(ids)), strata, groups):
         folds.append(
             ([ids[i] for i in sorted(train_idx)], [ids[i] for i in sorted(test_idx)])
         )
