@@ -74,10 +74,9 @@ def test_search_imbalanced_perfect_separation():
     n, L, d = 100, 2, 4
     vec = torch.zeros(L, d)
     vec[:, 0] = 1.0
-    acts = torch.randn(n, L, d) * 0.01
-    acts[:, :, 0] = torch.linspace(0.0, 0.5, n)[:, None]  # uninformative-ish
-    acts[:, 1, 0] = 1.0
-    acts[:, 1, 1] = torch.linspace(-0.5, 0.5, n)  # cosine increases with index
+    acts = torch.zeros(n, L, d)
+    acts[:, :, 0] = 1.0
+    acts[:, 1, 1] = torch.linspace(1.0, 0.0, n)  # cosine increases with index
     labels = torch.zeros(n, dtype=torch.bool)
     labels[-1] = True
     cfg = search_condition(acts, labels, vec, layers=[1])
