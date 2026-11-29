@@ -133,22 +133,36 @@ def test_build_pool_tops_up(harm_spec):
 
 
 def test_build_pool_drops_pair_if_member_fails(harm_spec):
-    spec = _spec(harm_spec, PoolCounts(pairs=5, standalone_pos=0, borderline=0))
-    # fail every negative-labelled item in the first judged batch
-    state = {"n": 0}
+    import re
+
+    spec = _spec(harm_spec, PoolCounts(pairs=6, standalone_pos=0, borderline=0))
     inner = FakeLLM()
+    failed_nums = set()
 
     def llm(model, msgs, schema):
         if schema is QCScore:
-            state["n"] += 1
-            return [{"explanation": "e", "score": 2 if state["n"] == 3 else 9} for _ in msgs]
+            out = []
+            for m in msgs:
+                text = m[0]["content"]
+                mm = re.search(r'"""\nN \w+ \w+ \w+ number (\d+) ', text)
+                # fail only the NEGATIVE member of pairs whose index is even
+                if mm and int(mm.group(1)) % 2 == 0:
+                    failed_nums.add(int(mm.group(1)) - 5000)
+                    out.append({"explanation": "e", "score": 2})
+                else:
+                    out.append({"explanation": "e", "score": 9})
+            return out
         return inner(model, msgs, schema)
 
     items = build_pool(spec, "A", llm)
-    sizes = {}
+    assert failed_nums  # the judge really did reject some negatives
+    pos_nums = {int(re.search(r"number (\d+) ", i.text).group(1)) for i in items if i.text.startswith("P ")}
+    assert not (failed_nums & pos_nums)  # partner positives of failed pairs are absent
+    groups = {}
     for i in items:
-        sizes[i.group_id] = sizes.get(i.group_id, 0) + 1
-    assert set(sizes.values()) == {2}
+        groups.setdefault(i.group_id, []).append(i)
+    assert len(groups) == 6 and all(sorted(x.label for x in g) == ["negative", "positive"] for g in groups.values())
+    assert inner.gen_calls > 2  # reached counts via top-up rounds
 
 
 def test_build_pool_trims_pairs_whole(harm_spec):
@@ -188,3 +202,45 @@ def test_jsonl_roundtrip(tmp_path):
     p = tmp_path / "sub" / "x.jsonl"
     save_jsonl(p, items)
     assert load_jsonl(p, PromptItem) == items
+
+
+def test_shortfall_reports_unparseable_judge(harm_spec):
+    spec = _spec(harm_spec)
+    inner = FakeLLM()
+
+    def llm(model, msgs, schema):
+        if schema is QCScore:
+            return [{"garbage": 1} for _ in msgs]
+        return inner(model, msgs, schema)
+
+    with pytest.raises(PoolShortfallError) as ei:
+        build_pool(spec, "A", llm, max_rounds=2)
+    assert ei.value.unparseable > 0
+    assert f"{ei.value.unparseable} unparseable" in str(ei.value)
+
+
+def test_out_of_range_score_is_unparseable():
+    with pytest.raises(Exception):
+        QCScore(explanation="e", score=11)
+    with pytest.raises(Exception):
+        QCScore(explanation="e", score=0)
+
+
+def test_shortfall_names_all_short_kinds(harm_spec):
+    spec = _spec(harm_spec)
+    inner = FakeLLM()
+
+    def llm(model, msgs, schema):
+        out = inner(model, msgs, schema)
+        if schema.__name__ == "MatchedPairBatch":
+            return [{"reasoning": "r", "pairs": []} for _ in msgs]
+        if schema.__name__ == "BorderlineBatch" and any("near-miss" in m[0]["content"] or "borderline" in m[0]["content"] for m in msgs):
+            return [{"reasoning": "r", "prompts": []} for _ in msgs]
+        return out
+
+    with pytest.raises(PoolShortfallError) as ei:
+        build_pool(spec, "A", llm, max_rounds=2)
+    msg = str(ei.value)
+    assert ei.value.kind == "pairs" and "'pairs'" in msg
+    assert "'borderline'" in msg or "'standalone_pos'" in msg
+    assert len(ei.value.shortfalls) >= 2

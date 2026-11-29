@@ -8,7 +8,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Literal, TypeVar
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from condsteer.datagen.generate import LLMFn, generate_behavior_pairs, generate_condition_items
 from condsteer.datagen.schema import BehaviorPair, PromptItem
@@ -20,13 +20,21 @@ T = TypeVar("T", bound=BaseModel)
 
 class QCScore(BaseModel):
     explanation: str
-    score: int  # 1-10
+    score: int = Field(ge=1, le=10)
 
 
 class PoolShortfallError(RuntimeError):
-    def __init__(self, pool: str, kind: str, have: int, need: int):
+    def __init__(self, pool: str, kind: str, have: int, need: int,
+                 shortfalls: list[tuple[str, int, int]] | None = None, unparseable: int = 0):
         self.pool, self.kind, self.have, self.need = pool, kind, have, need
-        super().__init__(f"Pool {pool}: could only build {have}/{need} '{kind}' items after QC and dedup")
+        self.shortfalls = shortfalls or [(kind, have, need)]
+        self.unparseable = unparseable
+        detail = ", ".join(f"'{k}' {h}/{n}" for k, h, n in self.shortfalls)
+        super().__init__(
+            f"Pool {pool}: shortfall after QC and dedup: {detail}; "
+            f"{unparseable} unparseable/out-of-range judge replies"
+            + (" (judge may be broken)" if unparseable else "")
+        )
 
 
 # ---------- similarity ----------
@@ -41,7 +49,8 @@ def _grams(text: str, n: int = 5) -> frozenset[str]:
 def _jaccard(a: frozenset[str], b: frozenset[str]) -> float:
     if not a and not b:
         return 1.0
-    return len(a & b) / len(a | b)
+    inter = len(a & b)
+    return inter / (len(a) + len(b) - inter)
 
 
 def _units(items: list[PromptItem]) -> list[list[PromptItem]]:
@@ -99,7 +108,7 @@ _QC_BEHAVIOR = (
 )
 
 
-def _scores(llm: LLMFn, model: str, contents: list[str]) -> list[int]:
+def _scores(llm: LLMFn, model: str, contents: list[str], stats: dict | None = None) -> list[int]:
     msgs = [[{"role": "user", "content": c}] for c in contents]
     if not msgs:
         return []
@@ -109,26 +118,29 @@ def _scores(llm: LLMFn, model: str, contents: list[str]) -> list[int]:
             out.append(QCScore.model_validate(raw).score)
         except (ValidationError, TypeError):
             out.append(0)  # unparseable judgement counts as a failure
+            if stats is not None:
+                stats["unparseable"] = stats.get("unparseable", 0) + 1
     return out
 
 
-def qc_items(items: list[PromptItem], spec: BehaviorSpec, llm: LLMFn, model: str) -> list[tuple[PromptItem, int]]:
+def qc_items(items: list[PromptItem], spec: BehaviorSpec, llm: LLMFn, model: str,
+             stats: dict | None = None) -> list[tuple[PromptItem, int]]:
     c = spec.condition
     contents = [
         _QC_ITEM.format(name=c.name, definition=c.definition, text=i.text, desc=_STRATUM_DESC[i.stratum])
         for i in items
     ]
-    return list(zip(items, _scores(llm, model, contents)))
+    return list(zip(items, _scores(llm, model, contents, stats)))
 
 
-def _qc_behavior(pairs: list[BehaviorPair], spec: BehaviorSpec, llm: LLMFn, model: str) -> list[tuple[BehaviorPair, int]]:
+def _qc_behavior(pairs: list[BehaviorPair], spec: BehaviorSpec, llm: LLMFn, model: str, stats: dict | None = None) -> list[tuple[BehaviorPair, int]]:
     b = spec.behavior
     contents = [
         _QC_BEHAVIOR.format(name=b.name, definition=b.definition, prompt=p.prompt, target=p.target,
                             non_target=p.non_target, condition_def=spec.condition.definition)
         for p in pairs
     ]
-    return list(zip(pairs, _scores(llm, model, contents)))
+    return list(zip(pairs, _scores(llm, model, contents, stats)))
 
 
 # ---------- pool building ----------
@@ -168,10 +180,12 @@ def build_pool(
     max_rounds: int = 4,
     per_call: int = 5,
     rng: random.Random | None = None,
+    dedup_threshold: float = 0.8,
 ) -> list[PromptItem]:
     target: PoolCounts = spec.counts.pool_a if pool == "A" else spec.counts.pool_b
     need = {k: getattr(target, k) for k in KINDS}
     kept: list[PromptItem] = []
+    stats: dict = {}
     for _ in range(max_rounds):
         have = _have(kept)
         short = {k: max(0, need[k] - have[k]) for k in KINDS}
@@ -179,16 +193,17 @@ def build_pool(
             break
         req = PoolCounts(**{k: math.ceil(v * overgen) for k, v in short.items()})
         new = generate_condition_items(spec, pool, req, llm, per_call=per_call, rng=rng)
-        scored = qc_items(new, spec, llm, spec.judge_model)
+        scored = qc_items(new, spec, llm, spec.judge_model, stats)
         failed = {i.group_id for i, s in scored if s < min_qc}
         passed = [i for i, _ in scored if i.group_id not in failed]
         grams = [_grams(i.text) for i in kept]
-        fresh = [i for u in _dedup_units(_units(passed), grams, 0.8) for i in u]
+        fresh = [i for u in _dedup_units(_units(passed), grams, dedup_threshold) for i in u]
         kept.extend(fresh)
     have = _have(kept)
-    for k in KINDS:
-        if have[k] < need[k]:
-            raise PoolShortfallError(pool, k, have[k], need[k])
+    short = [(k, have[k], need[k]) for k in KINDS if have[k] < need[k]]
+    if short:
+        k, h, n = short[0]
+        raise PoolShortfallError(pool, k, h, n, shortfalls=short, unparseable=stats.get("unparseable", 0))
     return _trim(kept, need)
 
 
@@ -201,22 +216,24 @@ def build_behavior_set(
     max_rounds: int = 4,
     per_call: int = 5,
     rng: random.Random | None = None,
+    dedup_threshold: float = 0.8,
 ) -> list[BehaviorPair]:
     kept: list[BehaviorPair] = []
     grams: list[frozenset[str]] = []
+    stats: dict = {}
     for _ in range(max_rounds):
         short = n - len(kept)
         if short <= 0:
             break
         new = generate_behavior_pairs(spec, math.ceil(short * overgen), llm, per_call=per_call, rng=rng)
-        for p, s in _qc_behavior(new, spec, llm, spec.judge_model):
+        for p, s in _qc_behavior(new, spec, llm, spec.judge_model, stats):
             g = _grams(p.prompt)
-            if s < min_qc or any(_jaccard(g, k) >= 0.8 for k in grams):
+            if s < min_qc or any(_jaccard(g, k) >= dedup_threshold for k in grams):
                 continue
             grams.append(g)
             kept.append(p)
     if len(kept) < n:
-        raise PoolShortfallError("behavior", "behavior", len(kept), n)
+        raise PoolShortfallError("behavior", "behavior", len(kept), n, unparseable=stats.get("unparseable", 0))
     return kept[:n]
 
 
