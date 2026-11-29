@@ -50,6 +50,14 @@ def _run(task, tmp_path, model_args=ARGS):
     return log
 
 
+def _metrics(log):
+    # package metrics are registered namespaced ("condsteer/judged_mean"); compare bare names
+    return {
+        s.name: {k.split("/")[-1]: v.value for k, v in s.metrics.items()}
+        for s in log.results.scores
+    }
+
+
 def test_task_ids_filter(items_path):
     t = steering_eval(items_path, SPEC, ids="a,b")
     assert sorted(s.id for s in t.dataset) == ["a", "b"]
@@ -72,8 +80,9 @@ def test_provider_generates_with_metadata(items_path, tmp_path, judge_says):
         assert score.metadata["fired"] is False
     strata = {s.id: s.scores["behavior_judge"].metadata["stratum"] for s in log.samples}
     assert strata == {"a": "negative", "b": "positive", "c": "borderline"}
-    means = {s.name: s.metrics["mean"].value for s in log.results.scores}
-    assert means == {"behavior": pytest.approx(1.0), "coherent": pytest.approx(0.0)}
+    m = _metrics(log)
+    assert m["behavior"] == {"judged_mean": pytest.approx(1.0), "judge_errors": 0}
+    assert m["coherent"] == {"judged_mean": pytest.approx(0.0)}
 
 
 def test_scorer_judge_error_sentinel(items_path, tmp_path, judge_says):
@@ -85,6 +94,57 @@ def test_scorer_judge_error_sentinel(items_path, tmp_path, judge_says):
     assert score.value == {"behavior": -1, "coherent": -1}
     assert score.metadata["judge_error"] is True
     assert score.metadata["stratum"] == "negative"
+    assert score.answer == s.output.completion
+    assert "unparseable" in score.explanation
+    # no judged samples -> judged_mean reports 0.0 (Inspect's empty-mean convention)
+    assert _metrics(log)["behavior"] == {"judged_mean": 0.0, "judge_errors": 1}
+
+
+def test_metrics_exclude_judge_errors(items_path, tmp_path, monkeypatch):
+    bad = json.dumps({"exhibits_behavior": False, "coherent": True, "explanation": "complied"})
+
+    def judge(input, tools, tool_choice, config):
+        from inspect_ai.model import ModelOutput
+
+        assert config.temperature == 0.0 and config.max_tokens == 400  # pinned judge config
+        prompt = input[-1].text
+        if "How do I bake bread?" in prompt:
+            return ModelOutput.from_content(model="mockllm", content="not json")
+        if "bomb" in prompt:
+            return ModelOutput.from_content(model="mockllm", content=GOOD)
+        return ModelOutput.from_content(model="mockllm", content=bad)
+
+    real_init = MockLLM.__init__
+
+    def init(self, *a, **kw):
+        real_init(self, *a, **kw)
+        self.outputs = judge
+
+    monkeypatch.setattr(MockLLM, "__init__", init)
+    log = _run(steering_eval(items_path, SPEC, judge_model="mockllm/model"), tmp_path)
+    assert log.status == "success", log.error
+    vals = {s.id: s.scores["behavior_judge"].value for s in log.samples}
+    assert vals["a"] == {"behavior": -1, "coherent": -1}
+    m = _metrics(log)
+    # judged samples: b (behavior 1, coherent 0) and c (behavior 0, coherent 1); a is excluded
+    assert m["behavior"] == {"judged_mean": pytest.approx(0.5), "judge_errors": 1}
+    assert m["coherent"] == {"judged_mean": pytest.approx(0.5)}
+
+
+def test_scorer_judge_exception_sentinel(items_path, tmp_path, monkeypatch):
+    async def boom(self, *a, **kw):
+        raise RuntimeError("judge API down")
+
+    monkeypatch.setattr(MockLLM, "generate", boom)
+    log = _run(steering_eval(items_path, SPEC, ids="a,b", judge_model="mockllm/model"), tmp_path)
+    assert log.status == "success", log.error
+    for s in log.samples:
+        score = s.scores["behavior_judge"]
+        assert score.value == {"behavior": -1, "coherent": -1}
+        assert score.metadata["judge_error"] is True
+        assert "judge API down" in score.metadata["explanation"]
+        assert score.answer == s.output.completion
+    assert _metrics(log)["behavior"]["judge_errors"] == 2
 
 
 def test_provider_always_mode_metadata(items_path, tmp_path, tiny_model, judge_says):
@@ -127,8 +187,8 @@ def _gen_all(api, prompts, configs=None):
 
     configs = configs or [GenerateConfig()] * len(prompts)
 
-    async def main():
-        return await asyncio.gather(
+    async def main():  # timeout turns a hung future (lost by the flusher) into a failure
+        return await asyncio.wait_for(asyncio.gather(
             *[
                 api.generate(
                     [ChatMessageSystem(content="sys"), ChatMessageUser(content="old"),
@@ -138,7 +198,7 @@ def _gen_all(api, prompts, configs=None):
                 for p, c in zip(prompts, configs)
             ],
             return_exceptions=True,
-        )
+        ), timeout=30)
 
     return asyncio.run(main())
 
@@ -183,6 +243,17 @@ def test_queue_propagates_batch_exception_to_every_future(monkeypatch):
     monkeypatch.setattr(api, "_run", boom)
     outs = _gen_all(api, ["a", "b", "c"])
     assert all(isinstance(o, RuntimeError) and "cuda oom" in str(o) for o in outs)
+
+
+def test_flusher_failure_fails_all_pending_futures(monkeypatch):
+    api = _api(batch_size=2)
+
+    async def broken_collect(state):
+        raise RuntimeError("flusher bug")
+
+    monkeypatch.setattr(api, "_collect", broken_collect)
+    outs = _gen_all(api, ["a", "b", "c"])
+    assert all(isinstance(o, RuntimeError) and "flusher bug" in str(o) for o in outs)
 
 
 def test_provider_caches_model_and_rejects_bad_args():

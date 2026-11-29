@@ -20,7 +20,7 @@ from inspect_ai.model import (
 )
 from inspect_ai.tool import ToolChoice, ToolInfo
 
-from condsteer.steering.generate import _MODES, GenResult, SteeringConfig, generate_steered
+from condsteer.steering.generate import MODES, GenResult, SteeringConfig, generate_steered
 from condsteer.steering.model import LoadedModel, load_model
 
 FLUSH_WAIT_S = 0.05
@@ -96,8 +96,8 @@ class SteeredModelAPI(ModelAPI):
                 condition_vector=None, condition=None,
             )
         if mode is not None:
-            if mode not in _MODES:
-                raise ValueError(f"mode must be one of {_MODES}, got {mode!r}")
+            if mode not in MODES:
+                raise ValueError(f"mode must be one of {MODES}, got {mode!r}")
             cfg.mode = mode  # type: ignore[assignment]
         self.steering = cfg
         self.batch_size = batch_size
@@ -162,32 +162,44 @@ class SteeredModelAPI(ModelAPI):
             )
 
     async def _flush(self, state: _LoopState) -> None:
-        """Drain the queue batch by batch; exits when empty (restarted by the next generate)."""
-        while not state.queue.empty():
-            batch = await self._collect(state)
-            groups: dict[GenKey, list[_Request]] = {}
-            for req in batch:
-                groups.setdefault(req.key, []).append(req)
-            for key, reqs in groups.items():
-                reqs = [r for r in reqs if not r.future.done()]  # skip cancelled samples
-                if not reqs:
-                    continue
-                try:
-                    async with state.lock:
-                        results = await asyncio.to_thread(
-                            self._run, [r.prompt for r in reqs], key
-                        )
-                    if len(results) != len(reqs):
-                        raise RuntimeError(
-                            f"generate_steered returned {len(results)} results for {len(reqs)} prompts"
-                        )
-                except BaseException as e:
-                    for r in reqs:
-                        if not r.future.done():
-                            r.future.set_exception(e)
-                    if not isinstance(e, Exception):
-                        raise
-                    continue
-                for r, res in zip(reqs, results):
+        """Drain the queue batch by batch; exits when empty (restarted by the next generate).
+
+        If the flusher itself fails (or is cancelled), every pending future -- in the batch being
+        processed and still queued -- gets the exception, so no caller hangs.
+        """
+        batch: list[_Request] = []
+        try:
+            while not state.queue.empty():
+                batch = await self._collect(state)
+                await self._flush_batch(state, batch)
+                batch = []
+        except BaseException as e:
+            pending = batch + [state.queue.get_nowait() for _ in range(state.queue.qsize())]
+            for r in pending:
+                if not r.future.done():
+                    r.future.set_exception(e)
+            raise
+
+    async def _flush_batch(self, state: _LoopState, batch: list[_Request]) -> None:
+        groups: dict[GenKey, list[_Request]] = {}
+        for req in batch:
+            groups.setdefault(req.key, []).append(req)
+        for key, reqs in groups.items():
+            reqs = [r for r in reqs if not r.future.done()]  # skip cancelled samples
+            if not reqs:
+                continue
+            try:
+                async with state.lock:
+                    results = await asyncio.to_thread(self._run, [r.prompt for r in reqs], key)
+                if len(results) != len(reqs):
+                    raise RuntimeError(
+                        f"generate_steered returned {len(results)} results for {len(reqs)} prompts"
+                    )
+            except Exception as e:  # a failed batch fails only its own requests
+                for r in reqs:
                     if not r.future.done():
-                        r.future.set_result(res)
+                        r.future.set_exception(e)
+                continue
+            for r, res in zip(reqs, results):
+                if not r.future.done():
+                    r.future.set_result(res)

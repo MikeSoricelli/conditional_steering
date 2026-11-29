@@ -15,7 +15,7 @@ from condsteer.steering.condition import ConditionConfig, condition_scores, fire
 from condsteer.steering.model import LoadedModel, encode_prompts
 
 Mode = Literal["none", "always", "conditional"]
-_MODES = ("none", "always", "conditional")
+MODES = ("none", "always", "conditional")
 
 
 @dataclass
@@ -53,8 +53,8 @@ class SteeringConfig:
     def load(cls, directory: str | Path) -> "SteeringConfig":
         d = Path(directory)
         meta = json.loads((d / "config.json").read_text())
-        if meta["mode"] not in _MODES:
-            raise ValueError(f"mode must be one of {_MODES}, got {meta['mode']!r}")
+        if meta["mode"] not in MODES:
+            raise ValueError(f"mode must be one of {MODES}, got {meta['mode']!r}")
 
         def tensor(name: str) -> Tensor | None:
             if not meta[f"has_{name}"]:
@@ -87,8 +87,8 @@ def _check_vector(name: str, vec: Tensor, lm: LoadedModel) -> None:
 
 
 def _validate(lm: LoadedModel, cfg: SteeringConfig) -> None:
-    if cfg.mode not in _MODES:
-        raise ValueError(f"mode must be one of {_MODES}, got {cfg.mode!r}")
+    if cfg.mode not in MODES:
+        raise ValueError(f"mode must be one of {MODES}, got {cfg.mode!r}")
     if cfg.mode in ("always", "conditional") and cfg.behavior_vector is None:
         raise ValueError(f"mode={cfg.mode!r} requires behavior_vector")
     if cfg.mode == "conditional" and (cfg.condition is None or cfg.condition_vector is None):
