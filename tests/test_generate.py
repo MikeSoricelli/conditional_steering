@@ -99,6 +99,13 @@ def test_conditional_mixed_batch(tiny_model):
         lm, [PROMPT_B], _cfg(lm, "always", strength=MODERATE), max_new_tokens=MAX_NEW
     )
     assert mixed[1].text == none_b[0].text
+    # Detection is padding-invariant: each row alone == same row batched with a long prompt.
+    for p, row in ((PROMPT_A, mixed[0]), (PROMPT_B, mixed[1])):
+        alone = generate_steered(lm, [p], cfg, max_new_tokens=MAX_NEW)[0]
+        padded = generate_steered(lm, [p, LONG], cfg, max_new_tokens=MAX_NEW)[0]
+        assert alone.fired == padded.fired == row.fired
+        assert padded.condition_score == pytest.approx(alone.condition_score, abs=1e-5)
+        assert padded.text == alone.text
     assert mixed[0].text == always_a[0].text
     # Non-vacuous: steering is observable on both rows, so a swapped mask would fail.
     assert always_a[0].text != none_a[0].text
@@ -168,6 +175,50 @@ def test_hooks_removed_after_error(tiny_model, monkeypatch):
     monkeypatch.setattr(lm.model, "generate", boom)
     with pytest.raises(RuntimeError, match="boom"):
         generate_steered(lm, [PROMPT_A], _cfg(lm, "always"), max_new_tokens=MAX_NEW)
+    assert all(len(layer._forward_hooks) == 0 for layer in lm.layers)
+
+
+def test_hooks_removed_after_bad_layer(tiny_model):
+    lm = tiny_model
+    cfg = _cfg(lm, "always")
+    cfg.behavior_layers = [0, 999]
+    with pytest.raises(ValueError, match="behavior_layers"):
+        generate_steered(lm, [PROMPT_A], cfg, max_new_tokens=MAX_NEW)
+    assert all(len(layer._forward_hooks) == 0 for layer in lm.layers)
+
+
+def test_hooks_removed_if_registration_fails_partway(tiny_model, monkeypatch):
+    """Even past validation, a failure after some hooks are attached leaves none behind."""
+    import condsteer.steering.generate as gen
+
+    lm = tiny_model
+    original = gen._register_steering_hooks
+
+    def partial(lm_, cfg_, fired_, handles_):
+        cfg_ = gen.SteeringConfig(**{**cfg_.__dict__, "behavior_layers": [0]})
+        original(lm_, cfg_, fired_, handles_)
+        raise RuntimeError("registration failed")
+
+    monkeypatch.setattr(gen, "_register_steering_hooks", partial)
+    with pytest.raises(RuntimeError, match="registration failed"):
+        generate_steered(lm, [PROMPT_A], _cfg(lm, "always"), max_new_tokens=MAX_NEW)
+    assert all(len(layer._forward_hooks) == 0 for layer in lm.layers)
+
+
+def test_shape_and_layer_validation(tiny_model):
+    lm = tiny_model
+    bad_vec = _cfg(lm, "always")
+    bad_vec.behavior_vector = torch.zeros(lm.n_layers + 1, lm.d_model)
+    with pytest.raises(ValueError, match="behavior_vector"):
+        generate_steered(lm, [PROMPT_A], bad_vec, max_new_tokens=MAX_NEW)
+    cond, cond_vec, _, _ = _condition_for(lm, PROMPT_A, PROMPT_B)
+    bad_cvec = _cfg(lm, "conditional", condition=cond, condition_vector=cond_vec[:, :-1])
+    with pytest.raises(ValueError, match="condition_vector"):
+        generate_steered(lm, [PROMPT_A], bad_cvec, max_new_tokens=MAX_NEW)
+    bad_layer = ConditionConfig(layer=lm.n_layers, threshold=0.0, direction=">", f1=1.0)
+    bad_cl = _cfg(lm, "conditional", condition=bad_layer, condition_vector=cond_vec)
+    with pytest.raises(ValueError, match="condition.layer"):
+        generate_steered(lm, [PROMPT_A], bad_cl, max_new_tokens=MAX_NEW)
     assert all(len(layer._forward_hooks) == 0 for layer in lm.layers)
 
 

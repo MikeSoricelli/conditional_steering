@@ -79,13 +79,34 @@ class GenResult:
     condition_score: float | None
 
 
-def _validate(cfg: SteeringConfig) -> None:
+def _check_vector(name: str, vec: Tensor, lm: LoadedModel) -> None:
+    if tuple(vec.shape) != (lm.n_layers, lm.d_model):
+        raise ValueError(
+            f"{name} must have shape {(lm.n_layers, lm.d_model)}, got {tuple(vec.shape)}"
+        )
+
+
+def _validate(lm: LoadedModel, cfg: SteeringConfig) -> None:
     if cfg.mode not in _MODES:
         raise ValueError(f"mode must be one of {_MODES}, got {cfg.mode!r}")
     if cfg.mode in ("always", "conditional") and cfg.behavior_vector is None:
         raise ValueError(f"mode={cfg.mode!r} requires behavior_vector")
     if cfg.mode == "conditional" and (cfg.condition is None or cfg.condition_vector is None):
         raise ValueError("mode='conditional' requires condition and condition_vector")
+    if cfg.mode == "none":
+        return
+    assert cfg.behavior_vector is not None
+    _check_vector("behavior_vector", cfg.behavior_vector, lm)
+    bad = [l for l in cfg.behavior_layers if not 0 <= l < lm.n_layers]
+    if bad:
+        raise ValueError(f"behavior_layers out of range [0, {lm.n_layers}): {bad}")
+    if cfg.mode == "conditional":
+        assert cfg.condition is not None and cfg.condition_vector is not None
+        _check_vector("condition_vector", cfg.condition_vector, lm)
+        if not 0 <= cfg.condition.layer < lm.n_layers:
+            raise ValueError(
+                f"condition.layer {cfg.condition.layer} out of range [0, {lm.n_layers})"
+            )
 
 
 def _detect(
@@ -106,22 +127,29 @@ def _detect(
     return fires(scores, cfg.condition), [float(s) for s in scores]
 
 
-def _register_steering_hooks(lm: LoadedModel, cfg: SteeringConfig, fired: Tensor) -> list:
+def _register_steering_hooks(
+    lm: LoadedModel, cfg: SteeringConfig, fired: Tensor, handles: list
+) -> None:
+    """Attach steering hooks, appending each handle as soon as it exists (caller removes)."""
     assert cfg.behavior_vector is not None
     param = next(lm.model.parameters())
     row_mask = fired.to(device=lm.device, dtype=param.dtype)[:, None, None]  # [B, 1, 1]
-    handles = []
     for l in cfg.behavior_layers:
         delta = (cfg.strength * cfg.behavior_vector[l]).to(device=lm.device, dtype=param.dtype)
-        add = row_mask * delta  # [B, 1, d], computed once
+        # [B, 1, d], computed once. Also added at left-pad positions, which is harmless:
+        # pad positions are masked out of attention, so real tokens never read them.
+        add = row_mask * delta
 
         def hook(_module, _inputs, output, add=add):
+            h = output[0] if isinstance(output, tuple) else output
+            if add.device != h.device or add.dtype != h.dtype:  # device_map / mixed dtype
+                add = add.to(device=h.device, dtype=h.dtype)
+            h = h + add
             if isinstance(output, tuple):
-                return (output[0] + add,) + tuple(output[1:])
-            return output + add
+                return (h,) + tuple(output[1:])
+            return h
 
         handles.append(lm.layers[l].register_forward_hook(hook))
-    return handles
 
 
 def generate_steered(
@@ -132,7 +160,7 @@ def generate_steered(
     temperature: float = 0.0,
     batch_size: int = 32,
 ) -> list[GenResult]:
-    _validate(cfg)
+    _validate(lm, cfg)
     do_sample = temperature > 0
     gen_kwargs: dict = {
         "max_new_tokens": max_new_tokens,
@@ -146,8 +174,10 @@ def generate_steered(
     for s in range(0, len(prompts), batch_size):
         ids, mask = encode_prompts(lm, prompts[s : s + batch_size])
         fired, scores = _detect(lm, ids, mask, cfg)
-        handles = _register_steering_hooks(lm, cfg, fired) if bool(fired.any()) else []
+        handles: list = []
         try:
+            if bool(fired.any()):
+                _register_steering_hooks(lm, cfg, fired, handles)
             with torch.no_grad():
                 out = lm.model.generate(
                     input_ids=ids.to(lm.device),
