@@ -26,10 +26,14 @@ def forward_with_mask(lm: LoadedModel, input_ids: torch.Tensor, attention_mask: 
 
 
 def _capture_layers(
-    lm: LoadedModel, input_ids: torch.Tensor, attention_mask: torch.Tensor
+    lm: LoadedModel,
+    input_ids: torch.Tensor,
+    attention_mask: torch.Tensor,
+    layers: list[int] | None = None,
 ) -> torch.Tensor:
-    """Per-layer block outputs, [B, n_layers, T, d] float32 on CPU."""
-    captured: list[torch.Tensor | None] = [None] * lm.n_layers
+    """Block outputs, [B, len(layers), T, d] float32 on CPU (all layers by default)."""
+    layer_idx = list(range(lm.n_layers)) if layers is None else list(layers)
+    captured: list[torch.Tensor | None] = [None] * len(layer_idx)
 
     def make_hook(i: int):
         def hook(_module, _inputs, output):
@@ -38,7 +42,7 @@ def _capture_layers(
 
         return hook
 
-    handles = [layer.register_forward_hook(make_hook(i)) for i, layer in enumerate(lm.layers)]
+    handles = [lm.layers[l].register_forward_hook(make_hook(i)) for i, l in enumerate(layer_idx)]
     try:
         with torch.no_grad():
             forward_with_mask(lm, input_ids, attention_mask)
@@ -46,6 +50,22 @@ def _capture_layers(
         for h in handles:
             h.remove()
     return torch.stack(captured, dim=1)  # type: ignore[arg-type]
+
+
+def masked_mean(acts: torch.Tensor, attention_mask: torch.Tensor) -> torch.Tensor:
+    """Mean over non-pad positions. acts [B, L, T, d], mask [B, T] -> [B, L, d]."""
+    m = attention_mask.cpu().float()[:, None, :, None]
+    return (acts * m).sum(2) / m.sum(2)
+
+
+def prompt_mean_activations(
+    lm: LoadedModel,
+    input_ids: torch.Tensor,
+    attention_mask: torch.Tensor,
+    layers: list[int] | None = None,
+) -> torch.Tensor:
+    """[B, len(layers), d]: the "mean" reduction of prompt_activations on pre-encoded prompts."""
+    return masked_mean(_capture_layers(lm, input_ids, attention_mask, layers), attention_mask)
 
 
 def prompt_activations(
@@ -62,8 +82,7 @@ def prompt_activations(
         if reduce == "last":
             out.append(acts[:, :, -1, :])  # left padding: last position is real
         else:
-            m = mask.cpu().float()[:, None, :, None]
-            out.append((acts * m).sum(2) / m.sum(2))
+            out.append(masked_mean(acts, mask))
     return torch.cat(out, dim=0)
 
 
