@@ -43,7 +43,7 @@ def load_model(name: str, dtype: str = "bfloat16", device: str | None = None) ->
     tokenizer.padding_side = "left"
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
-    model = AutoModelForCausalLM.from_pretrained(name, torch_dtype=getattr(torch, dtype))
+    model = AutoModelForCausalLM.from_pretrained(name, dtype=getattr(torch, dtype))
     model.to(device).eval()
     layers = find_layers(model)
     return LoadedModel(
@@ -65,12 +65,36 @@ def format_prompt(lm: LoadedModel, prompt: str) -> str:
     return f"User: {prompt}\nAssistant:"
 
 
+def _prompt_add_special(lm: LoadedModel) -> bool:
+    # Chat templates already emit BOS in the text; the fallback string does not.
+    return not getattr(lm.tokenizer, "chat_template", None)
+
+
+def encode_prompt(lm: LoadedModel, prompt: str) -> torch.Tensor:
+    """Token ids [1, T] of the formatted prompt (single source of truth)."""
+    return lm.tokenizer(
+        format_prompt(lm, prompt),
+        add_special_tokens=_prompt_add_special(lm),
+        return_tensors="pt",
+    ).input_ids
+
+
+def encode_prompts(lm: LoadedModel, prompts: list[str]) -> tuple[torch.Tensor, torch.Tensor]:
+    """Left-padded (input_ids, attention_mask), same tokenization rule as encode_prompt."""
+    enc = lm.tokenizer(
+        [format_prompt(lm, p) for p in prompts],
+        add_special_tokens=_prompt_add_special(lm),
+        padding=True,
+        return_tensors="pt",
+    )
+    return enc.input_ids, enc.attention_mask
+
+
 def encode_prompt_response(
     lm: LoadedModel, prompt: str, response: str
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    tok = lm.tokenizer
-    p = tok(format_prompt(lm, prompt), add_special_tokens=True, return_tensors="pt").input_ids
-    r = tok(response, add_special_tokens=False, return_tensors="pt").input_ids
+    p = encode_prompt(lm, prompt)
+    r = lm.tokenizer(response, add_special_tokens=False, return_tensors="pt").input_ids
     ids = torch.cat([p, r], dim=1)
     mask = torch.zeros_like(ids, dtype=torch.bool)
     mask[:, p.shape[1]:] = True
