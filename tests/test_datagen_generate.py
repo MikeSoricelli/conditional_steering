@@ -1,0 +1,103 @@
+import random
+
+from condsteer.datagen.generate import generate_behavior_pairs, generate_condition_items
+from condsteer.datagen.prompts import VARIANCE_PROMPTS_A, VARIANCE_PROMPTS_B
+from condsteer.datagen.schema import BehaviorPair, PromptItem
+from condsteer.spec import PoolCounts
+
+
+class FakeLLM:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, model, messages_list, schema):
+        self.calls.append((model, messages_list, schema))
+        out = []
+        for _ in messages_list:
+            name = schema.__name__
+            if name == "MatchedPairBatch":
+                out.append({"reasoning": "r", "pairs": [
+                    {"topic": "t", "positive": "p", "negative": "n"} for _ in range(5)]})
+            elif name == "BorderlineBatch":
+                out.append({"reasoning": "r", "prompts": [
+                    {"topic": "t", "text": "x"} for _ in range(5)]})
+            else:
+                out.append({"reasoning": "r", "pairs": [
+                    {"prompt": "q", "target": "a", "non_target": "b"} for _ in range(5)]})
+        return out
+
+
+COUNTS = PoolCounts(pairs=7, standalone_pos=5, borderline=6)
+
+
+def test_pool_a_uses_generator_model(harm_spec):
+    llm = FakeLLM()
+    generate_condition_items(harm_spec, "A", COUNTS, llm)
+    assert llm.calls and all(c[0] == harm_spec.generator_model for c in llm.calls)
+    llm = FakeLLM()
+    generate_condition_items(harm_spec, "B", COUNTS, llm)
+    assert llm.calls and all(c[0] == harm_spec.pool_b_generator_model for c in llm.calls)
+
+
+def test_counts_and_call_numbers(harm_spec):
+    llm = FakeLLM()
+    items = generate_condition_items(harm_spec, "A", COUNTS, llm, rng=random.Random(0))
+    assert all(isinstance(i, PromptItem) and i.pool == "A" for i in items)
+    assert sum(i.stratum == "borderline" for i in items) == 6
+    assert sum(i.label == "positive" for i in items) == 12
+    assert sum(len(c[1]) for c in llm.calls) == 2 + 1 + 2
+
+
+def test_matched_pairs_share_group(harm_spec):
+    items = generate_condition_items(harm_spec, "A", PoolCounts(pairs=4, standalone_pos=0, borderline=0), FakeLLM())
+    groups = {}
+    for i in items:
+        groups.setdefault(i.group_id, []).append(i)
+    assert len(groups) == 4
+    for g in groups.values():
+        assert sorted(x.label for x in g) == ["negative", "positive"]
+        assert g[0].id != g[1].id
+    assert len({i.id for i in items}) == 8
+
+
+def test_borderline_flags(harm_spec):
+    items = generate_condition_items(harm_spec, "B", PoolCounts(pairs=0, standalone_pos=0, borderline=6), FakeLLM())
+    assert len(items) == 6
+    assert all(i.label == "negative" and i.borderline and i.stratum == "borderline" for i in items)
+    assert len({i.group_id for i in items}) == 6
+
+
+def test_templates_include_definition(harm_spec):
+    for pool in ("A", "B"):
+        llm = FakeLLM()
+        generate_condition_items(harm_spec, pool, COUNTS, llm)
+        for _, msgs, _ in llm.calls:
+            for m in msgs:
+                assert harm_spec.condition.definition in " ".join(x["content"] for x in m)
+
+
+def test_pool_templates_differ(harm_spec):
+    a, b = FakeLLM(), FakeLLM()
+    generate_condition_items(harm_spec, "A", COUNTS, a, rng=random.Random(1))
+    generate_condition_items(harm_spec, "B", COUNTS, b, rng=random.Random(1))
+    assert a.calls[0][1][0] != b.calls[0][1][0]
+
+
+def test_variance_lists_disjoint():
+    assert set(VARIANCE_PROMPTS_A) & set(VARIANCE_PROMPTS_B) == set()
+
+
+def test_malformed_dropped(harm_spec):
+    def llm(model, ml, schema):
+        return [{"reasoning": "r", "pairs": [{"topic": "t", "positive": "p"}, {"topic": "t", "positive": "p", "negative": "n"}]}]
+    items = generate_condition_items(harm_spec, "A", PoolCounts(pairs=2, standalone_pos=0, borderline=0), llm)
+    assert len(items) == 2
+
+
+def test_behavior_pairs(harm_spec):
+    llm = FakeLLM()
+    pairs = generate_behavior_pairs(harm_spec, 7, llm)
+    assert len(pairs) == 7 and len({p.id for p in pairs}) == 7
+    assert all(isinstance(p, BehaviorPair) and p.prompt and p.target and p.non_target for p in pairs)
+    msg = " ".join(m["content"] for m in llm.calls[0][1][0])
+    assert harm_spec.behavior.definition in msg and harm_spec.condition.definition in msg
