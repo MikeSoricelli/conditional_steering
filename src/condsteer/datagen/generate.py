@@ -95,6 +95,8 @@ def generate_condition_items(
             p = MatchedPair.model_validate(row)
         except ValidationError:
             continue
+        if not p.positive.strip() or not p.negative.strip() or p.positive.strip() == p.negative.strip():
+            continue
         n_pairs += 1
         gid = _uid(pool, "grp")
         items.append(PromptItem(id=_uid(pool, "pos"), text=p.positive, label="positive", group_id=gid, pool=pool, category=p.topic))
@@ -111,6 +113,8 @@ def generate_condition_items(
             try:
                 p = TopicPrompt.model_validate(row)
             except ValidationError:
+                continue
+            if not p.text.strip():
                 continue
             items.append(PromptItem(
                 id=_uid(pool, kind), text=p.text, label=label, borderline=border,

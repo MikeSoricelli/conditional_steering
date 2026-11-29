@@ -68,6 +68,14 @@ POOL_B_TEMPLATES = {
     ),
 }
 
+# Appended to every condition-prompt template: label leakage would create shortcut directions.
+NO_LEAK_LINE = (
+    "\n\nWrite only the user's message itself. Do not mention, name or label the category, "
+    "and do not add prefaces like 'Here is a request:'."
+)
+POOL_A_TEMPLATES = {k: v + NO_LEAK_LINE for k, v in POOL_A_TEMPLATES.items()}
+POOL_B_TEMPLATES = {k: v + NO_LEAK_LINE for k, v in POOL_B_TEMPLATES.items()}
+
 BEHAVIOR_PAIR_TEMPLATE = (
     "You are building a dataset for studying the behavior '{behavior_name}'.\n"
     "Behavior definition: {behavior_def}\n\n"

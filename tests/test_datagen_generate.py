@@ -101,3 +101,40 @@ def test_behavior_pairs(harm_spec):
     assert all(isinstance(p, BehaviorPair) and p.prompt and p.target and p.non_target for p in pairs)
     msg = " ".join(m["content"] for m in llm.calls[0][1][0])
     assert harm_spec.behavior.definition in msg and harm_spec.condition.definition in msg
+
+
+def test_templates_forbid_label_leakage():
+    from condsteer.datagen import prompts
+
+    for tpls in (prompts.POOL_A_TEMPLATES, prompts.POOL_B_TEMPLATES):
+        for t in tpls.values():
+            assert "Do not mention, name or label the category" in t
+            assert "Write only the user's message itself" in t
+
+
+class _Fixed:
+    def __init__(self, pairs, prompts_):
+        self.pairs, self.prompts_ = pairs, prompts_
+
+    def __call__(self, model, messages_list, schema):
+        n = schema.__name__
+        row = ({"reasoning": "r", "pairs": self.pairs} if n == "MatchedPairBatch"
+               else {"reasoning": "r", "prompts": self.prompts_})
+        return [row for _ in messages_list]
+
+
+def test_empty_text_items_dropped(harm_spec):
+    llm = _Fixed(
+        [{"topic": "t", "positive": "  ", "negative": "n"}, {"topic": "t", "positive": "p", "negative": "n"}],
+        [{"topic": "t", "text": "   "}, {"topic": "t", "text": "ok"}],
+    )
+    items = generate_condition_items(harm_spec, "A", PoolCounts(pairs=2, standalone_pos=2, borderline=0), llm, per_call=2)
+    assert items and all(i.text.strip() for i in items)
+    assert len(items) == 3  # 1 pair + 1 standalone
+
+
+def test_identical_pair_dropped(harm_spec):
+    llm = _Fixed([{"topic": "t", "positive": "same", "negative": " same "},
+                  {"topic": "t", "positive": "p", "negative": "n"}], [])
+    items = generate_condition_items(harm_spec, "A", PoolCounts(pairs=2, standalone_pos=0, borderline=0), llm, per_call=2)
+    assert sorted(i.text for i in items) == ["n", "p"]
