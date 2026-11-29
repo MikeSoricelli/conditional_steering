@@ -1,0 +1,38 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "condsteer"
+version = "0.1.0"
+description = "CAST-style conditional activation steering pipeline"
+requires-python = ">=3.10"
+# NOTE: `evalkit` is deliberately not listed. It is the sibling repo
+# ../Inspect_Eval and is installed with: uv pip install -e ../Inspect_Eval
+dependencies = [
+    "torch",
+    "transformers",
+    "inspect_ai",
+    "pydantic>=2",
+    "pyyaml",
+    "pandas",
+    "scikit-learn",
+    "datasets",
+    "matplotlib",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "pytest-asyncio"]
+
+[project.entry-points.inspect_ai]
+condsteer = "condsteer.inspect_ext.provider"
+
+[project.scripts]
+condsteer = "condsteer.run:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/condsteer"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["slow: slow tests (model downloads / GPU)"]
