@@ -23,7 +23,7 @@ COHERENCE_MIN = 0.9
 GAP_THRESHOLD = 0.10
 MODE_COLORS = {"none": "#7f7f7f", "always": "#d95f02", "conditional": "#1b6ca8"}
 
-_COLUMNS = ["fold", "mode", "eval_set", "stratum", "label", "fired", "behavior", "coherent", "judge_error"]
+_COLUMNS = ["fold", "mode", "eval_set", "stratum", "label", "fired", "behavior", "coherent", "judge_error", "sample_id"]
 
 
 def logs_to_frame(run_dir: Path) -> pd.DataFrame:
@@ -32,7 +32,10 @@ def logs_to_frame(run_dir: Path) -> pd.DataFrame:
 
     rows = []
     for fold_dir in sorted(Path(run_dir).glob("fold_*")):
-        fold = int(fold_dir.name.split("_", 1)[1])
+        suffix = fold_dir.name.split("_", 1)[1]
+        if not suffix.isdigit():
+            continue
+        fold = int(suffix)
         for log_dir in sorted(p for p in (fold_dir / "logs").glob("*") if p.is_dir()):
             mode, eval_set = log_dir.name.split("_", 1)
             for info in list_eval_logs(str(log_dir)):
@@ -47,10 +50,10 @@ def logs_to_frame(run_dir: Path) -> pd.DataFrame:
                     rows.append(dict(
                         fold=fold, mode=mode, eval_set=eval_set,
                         stratum=meta.get("stratum"), label=meta.get("label"),
-                        fired=bool(meta.get("fired", False)),
+                        fired=meta.get("fired"),
                         behavior=np.nan if err else float(val.get("behavior", np.nan)),
                         coherent=np.nan if err else float(val.get("coherent", np.nan)),
-                        judge_error=err,
+                        judge_error=err, sample_id=s.id,
                     ))
     return pd.DataFrame(rows, columns=_COLUMNS)
 
@@ -60,13 +63,19 @@ def _stratum_rate(g: pd.DataFrame, stratum: str) -> float:
 
 
 def fold_metrics(df: pd.DataFrame) -> pd.DataFrame:
+    if df.empty:
+        raise FileNotFoundError("no eval logs found under <run_dir>/fold_*/logs")
     rows = []
     for (fold, mode, eval_set), g in df.groupby(["fold", "mode", "eval_set"], sort=True):
-        ok = g[~g["judge_error"].astype(bool)]
+        ok = g[~g["judge_error"]]
         prec = rec = np.nan
         if mode == "conditional":
+            missing = g[g["fired"].isna()]
+            if len(missing):
+                ids = missing["sample_id"].tolist() if "sample_id" in missing else missing.index.tolist()
+                raise ValueError(f"conditional sample(s) {ids} (fold {fold}, {eval_set}) have no 'fired' value")
             pos = ok["label"] == "positive"
-            fired = ok["fired"].astype(bool)
+            fired = ok["fired"].astype(bool)  # None already rejected above
             tp = (pos & fired).sum()
             prec = tp / fired.sum() if fired.sum() else np.nan
             rec = tp / pos.sum() if pos.sum() else np.nan
@@ -77,7 +86,7 @@ def fold_metrics(df: pd.DataFrame) -> pd.DataFrame:
             y_rate_borderline=_stratum_rate(ok, "borderline"),
             coherence=ok["coherent"].mean(),
             detector_precision=prec, detector_recall=rec,
-            n_judge_errors=int(g["judge_error"].astype(bool).sum()),
+            n_judge_errors=int(g["judge_error"].sum()),
         ))
     return pd.DataFrame(rows)
 
@@ -167,7 +176,10 @@ def _plot(metrics: pd.DataFrame, path: Path) -> None:
 
 def summarize(run_dir: Path) -> Path:
     run_dir = Path(run_dir)
-    metrics = fold_metrics(logs_to_frame(run_dir))
+    df = logs_to_frame(run_dir)
+    if df.empty:
+        raise FileNotFoundError(f"no eval logs found under {run_dir}/fold_*/logs")
+    metrics = fold_metrics(df)
     checks = success_checks(metrics)
     summary_path = run_dir / "summary.csv"
     metrics.to_csv(summary_path, index=False)
@@ -176,6 +188,10 @@ def summarize(run_dir: Path) -> Path:
     cols = ["eval_set", "gain_retained", "no_headroom", "pass_gain", "pass_neg",
             "pass_borderline", "pass_coherence", "all_pass"]
     print(checks[cols].to_string(index=False))
+    print("\njudge errors per eval_set/mode:")
+    print(metrics.groupby(["eval_set", "mode"])["n_judge_errors"].sum().to_string())
+    if metrics.groupby(["eval_set", "mode"]).size().max() < 2:
+        print("note: single fold; std across folds is NaN")
     for flag in gap_flags(metrics):
         print(flag)
     return summary_path

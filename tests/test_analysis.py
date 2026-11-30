@@ -119,3 +119,14 @@ def test_logs_to_frame_and_summarize(tmp_path):
     out = analysis.summarize(tmp_path)
     assert out == tmp_path / "summary.csv" and out.exists()
     assert (tmp_path / "checks.csv").exists() and (tmp_path / "summary.png").exists()
+
+
+def test_empty_run_dir_raises(tmp_path):
+    with pytest.raises(FileNotFoundError, match="no eval logs found"):
+        analysis.summarize(tmp_path)
+
+
+def test_missing_fired_in_conditional_raises():
+    df = pd.DataFrame([_row(mode="conditional", fired=None, sample_id="s7")])
+    with pytest.raises(ValueError, match="s7"):
+        analysis.fold_metrics(df)
