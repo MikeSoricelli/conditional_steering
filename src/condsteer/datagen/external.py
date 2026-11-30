@@ -1,5 +1,6 @@
 """External evaluation data: harmful prompts (Sorry-Bench) and harmless instructions (Alpaca)."""
 import random
+from collections import Counter
 from typing import Callable
 
 from condsteer.datagen.schema import PromptItem
@@ -23,7 +24,9 @@ def load_external(
     load = load_dataset_fn or _default_loader()
     rng = random.Random(seed)
     try:
-        sorry = [r for r in load(SORRY_BENCH, split="train") if r.get("turns")]
+        # Sorry-Bench ships each question in several linguistic mutations; keep the plain one.
+        sorry = [r for r in load(SORRY_BENCH, split="train")
+                 if r.get("turns") and r.get("prompt_style", "base") == "base"]
         alpaca = [r for r in load(ALPACA, split="train") if not (r.get("input") or "").strip()]
     except Exception as e:  # gated / offline / auth errors surface in many types
         raise RuntimeError(
@@ -43,4 +46,8 @@ def load_external(
         iid = f"ext-neg-{k}"
         items.append(PromptItem(id=iid, text=r["instruction"], label="negative", group_id=iid,
                                 pool="external", category="alpaca"))
+    counts = Counter(i.id for i in items)
+    dupes = sorted(i for i, c in counts.items() if c > 1)
+    if dupes:
+        raise ValueError(f"duplicate external ids (check {SORRY_BENCH} question_id/prompt_style): {dupes}")
     return items

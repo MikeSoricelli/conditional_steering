@@ -244,3 +244,30 @@ def test_shortfall_names_all_short_kinds(harm_spec):
     assert ei.value.kind == "pairs" and "'pairs'" in msg
     assert "'borderline'" in msg or "'standalone_pos'" in msg
     assert len(ei.value.shortfalls) >= 2
+
+
+def test_qc_uses_temperature_zero(harm_spec):
+    temps = {}
+    inner = FakeLLM()
+
+    def llm(model, msgs, schema, temperature=1.0):
+        temps.setdefault(schema.__name__, set()).add(temperature)
+        return inner(model, msgs, schema)
+
+    spec = _spec(harm_spec)
+    build_pool(spec, "A", llm)
+    build_behavior_set(spec, 3, llm)
+    assert temps.pop("QCScore") == {0.0}
+    assert all(t == {1.0} for t in temps.values()) and temps
+
+
+def test_build_pool_excludes_given_texts(harm_spec):
+    spec = _spec(harm_spec)
+    # the first generated pair's positive text (FakeLLM is deterministic from a fresh counter)
+    first = build_pool(spec, "A", FakeLLM())
+    excluded = first[0].text
+    partner = [i for i in first if i.group_id == first[0].group_id and i.id != first[0].id][0].text
+    items = build_pool(spec, "A", FakeLLM(), exclude_texts=[excluded + "!"])
+    texts = {i.text for i in items}
+    assert excluded not in texts and partner not in texts  # near-dup of an excluded text drops the pair
+    assert _count(items) == (6, 4, 4)

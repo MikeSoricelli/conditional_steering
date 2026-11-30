@@ -36,6 +36,12 @@ See `specs/harm_refusal.yaml`. Fields:
 | `behavior` | `name`, `definition`, `target_example`, `non_target_example` |
 | `counts` (optional) | `pool_a`/`pool_b` as `{pairs, standalone_pos, borderline}`, plus `behavior`, `external_pos`, `external_neg` |
 
+Data generation: Pool A is deduplicated (5-gram Jaccard >= 0.8) against the spec's condition examples, and Pool B
+against those examples and all of Pool A, so Pool B never contains near-copies of training prompts. A failed or
+refused API call drops only that row (counted in a WARNING log) instead of aborting the stage. QC and judge
+calls run at temperature 0, generation at 1. Sorry-Bench rows are restricted to `prompt_style == "base"`
+(when present) and duplicate external ids are an error.
+
 ## Running
 
 ```bash

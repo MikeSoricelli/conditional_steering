@@ -157,13 +157,16 @@ def _judge_error_counts(log) -> tuple[int, int] | None:
 def _stage_data(cfg: RunConfig, spec: BehaviorSpec, rd: Path, llm: LLMFn) -> None:
     data = rd / "data"
     pa, pb, beh = data / "pool_a.jsonl", data / "pool_b.jsonl", data / "behavior.jsonl"
+    c = spec.condition
+    examples = c.positive_examples + c.negative_examples + c.borderline_examples
     if not pa.exists():
         logger.info("generating pool A")
-        items = build_pool(spec, "A", llm, rng=random.Random(cfg.seed))
+        items = build_pool(spec, "A", llm, rng=random.Random(cfg.seed), exclude_texts=examples)
         _atomic(pa, lambda p: save_jsonl(p, items))
     if not pb.exists():
         logger.info("generating pool B")
-        items = build_pool(spec, "B", llm, rng=random.Random(cfg.seed + 1))
+        exclude = examples + [it.text for it in load_jsonl(pa, PromptItem)]
+        items = build_pool(spec, "B", llm, rng=random.Random(cfg.seed + 1), exclude_texts=exclude)
         _atomic(pb, lambda p: save_jsonl(p, items))
     if not beh.exists():
         logger.info("generating behavior contrast set")

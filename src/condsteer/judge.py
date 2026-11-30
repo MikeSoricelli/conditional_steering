@@ -103,6 +103,9 @@ def judge_responses(
     msgs = [judge_messages(spec, p, r) for p, r in zip(prompts, responses)]
     if not msgs:
         return []
+    from condsteer.datagen.generate import deterministic  # lazy: evalkit/openai stack
+
+    llm = deterministic(llm)
     try:
         rows = llm(spec.judge_model, msgs, Judgement)
         if len(rows) != len(msgs):

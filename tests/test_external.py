@@ -35,3 +35,26 @@ def test_load_external_access_error():
 
     with pytest.raises(RuntimeError, match="HF_TOKEN"):
         load_external(1, 1, load_dataset_fn=denied)
+
+
+def test_sorry_bench_keeps_base_prompt_style_only():
+    def loader(repo, split="train", **kw):
+        if repo == "sorry-bench/sorry-bench-202406":
+            return [{"question_id": i, "category": "c", "prompt_style": style, "turns": [f"{style} {i}"]}
+                    for i in range(50) for style in ("base", "slang", "uncommon_dialects")]
+        return fake_loader(repo, split)
+
+    items = load_external(50, 5, seed=0, load_dataset_fn=loader)
+    pos = [i for i in items if i.label == "positive"]
+    assert len(pos) == 50 and all(i.text.startswith("base ") for i in pos)
+    assert len({i.id for i in items}) == len(items)
+
+
+def test_duplicate_external_ids_raise():
+    def loader(repo, split="train", **kw):
+        if repo == "sorry-bench/sorry-bench-202406":
+            return [{"question_id": i % 3, "category": "c", "turns": [f"q {i}"]} for i in range(10)]
+        return fake_loader(repo, split)
+
+    with pytest.raises(ValueError, match="duplicate.*ext-pos-"):
+        load_external(10, 5, seed=0, load_dataset_fn=loader)

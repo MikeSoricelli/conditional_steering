@@ -6,11 +6,16 @@ import random
 import statistics
 from collections import Counter
 from pathlib import Path
-from typing import Literal, TypeVar
+from typing import Literal, Sequence, TypeVar
 
 from pydantic import BaseModel, Field, ValidationError
 
-from condsteer.datagen.generate import LLMFn, generate_behavior_pairs, generate_condition_items
+from condsteer.datagen.generate import (
+    LLMFn,
+    deterministic,
+    generate_behavior_pairs,
+    generate_condition_items,
+)
 from condsteer.datagen.schema import BehaviorPair, PromptItem
 from condsteer.spec import BehaviorSpec, PoolCounts
 
@@ -113,7 +118,7 @@ def _scores(llm: LLMFn, model: str, contents: list[str], stats: dict | None = No
     if not msgs:
         return []
     out = []
-    for raw in llm(model, msgs, QCScore):
+    for raw in deterministic(llm)(model, msgs, QCScore):
         try:
             out.append(QCScore.model_validate(raw).score)
         except (ValidationError, TypeError):
@@ -181,10 +186,14 @@ def build_pool(
     per_call: int = 5,
     rng: random.Random | None = None,
     dedup_threshold: float = 0.8,
+    exclude_texts: Sequence[str] = (),
 ) -> list[PromptItem]:
+    """QC'd, deduplicated pool with exact counts. Items near-duplicating any of `exclude_texts`
+    (e.g. the spec's examples, or Pool A when building Pool B) are dropped like in-pool duplicates."""
     target: PoolCounts = spec.counts.pool_a if pool == "A" else spec.counts.pool_b
     need = {k: getattr(target, k) for k in KINDS}
     kept: list[PromptItem] = []
+    exclude_grams = [_grams(t) for t in exclude_texts]
     stats: dict = {}
     for _ in range(max_rounds):
         have = _have(kept)
@@ -196,7 +205,7 @@ def build_pool(
         scored = qc_items(new, spec, llm, spec.judge_model, stats)
         failed = {i.group_id for i, s in scored if s < min_qc}
         passed = [i for i, _ in scored if i.group_id not in failed]
-        grams = [_grams(i.text) for i in kept]
+        grams = exclude_grams + [_grams(i.text) for i in kept]
         fresh = [i for u in _dedup_units(_units(passed), grams, dedup_threshold) for i in u]
         kept.extend(fresh)
     have = _have(kept)

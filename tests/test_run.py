@@ -248,6 +248,28 @@ def test_judge_error_rate_at_threshold_passes(tmp_path, fake_summary):
     assert (Path(cfg.run_dir) / "fold_1/DONE").exists()
 
 
+def test_pools_deduped_against_spec_examples_and_pool_a(tmp_path, fake_summary, monkeypatch):
+    from condsteer.datagen.quality import load_jsonl
+    from condsteer.datagen.schema import PromptItem
+    from condsteer.spec import load_spec
+
+    real = run_mod.build_pool
+    seen = {}
+
+    def spy(spec, pool, llm, **kw):
+        seen[pool] = list(kw.get("exclude_texts", ()))
+        return real(spec, pool, llm, **kw)
+
+    monkeypatch.setattr(run_mod, "build_pool", spy)
+    cfg = make_cfg(tmp_path)
+    run_experiment(cfg, llm=FakeLLM(), eval_fn=StubEval())
+    c = load_spec(cfg.spec_path).condition
+    examples = c.positive_examples + c.negative_examples + c.borderline_examples
+    pool_a = [i.text for i in load_jsonl(Path(cfg.run_dir) / "data/pool_a.jsonl", PromptItem)]
+    assert seen["A"] == examples
+    assert sorted(seen["B"]) == sorted(examples + pool_a)
+
+
 def test_config_mismatch_raises(tmp_path, fake_summary):
     cfg = make_cfg(tmp_path)
     run_experiment(cfg, llm=FakeLLM(), eval_fn=StubEval())

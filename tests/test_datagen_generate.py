@@ -138,3 +138,58 @@ def test_identical_pair_dropped(harm_spec):
                   {"topic": "t", "positive": "p", "negative": "n"}], [])
     items = generate_condition_items(harm_spec, "A", PoolCounts(pairs=2, standalone_pos=0, borderline=0), llm, per_call=2)
     assert sorted(i.text for i in items) == ["n", "p"]
+
+
+def test_default_llm_fn_isolates_failed_calls(monkeypatch, caplog):
+    """One failed/refused API call yields {} for that message instead of killing the batch."""
+    import logging
+
+    from condsteer.datagen import generate as gen
+
+    seen = []
+
+    def fake(model, messages, response_format, temperature=1, max_tokens=1000, **kw):
+        seen.append(temperature)
+        if "BAD" in messages[-1]["content"]:
+            raise RuntimeError("Error in generation: refusal")
+        return {"ok": messages[-1]["content"]}
+
+    monkeypatch.setattr(gen, "generate_structured_response", fake)
+    msgs = [[{"role": "user", "content": c}] for c in ("m0", "BAD", "m2", "m3")]
+    with caplog.at_level(logging.WARNING, logger="condsteer.datagen.generate"):
+        out = gen.default_llm_fn("x/model", msgs, BehaviorPair)
+    assert out == [{"ok": "m0"}, {}, {"ok": "m2"}, {"ok": "m3"}]
+    assert any("1/4" in r.getMessage() for r in caplog.records if r.levelno == logging.WARNING)
+    assert set(seen) == {1.0}  # generation default temperature
+
+
+def test_default_llm_fn_temperature_and_deterministic(monkeypatch):
+    from condsteer.datagen import generate as gen
+
+    seen = []
+    monkeypatch.setattr(gen, "generate_structured_response",
+                        lambda model, messages, response_format, temperature=1, **kw:
+                        seen.append(temperature) or {})
+    msgs = [[{"role": "user", "content": "m"}]]
+    gen.default_llm_fn("x/m", msgs, BehaviorPair, temperature=0.0)
+    gen.deterministic(gen.default_llm_fn)("x/m", msgs, BehaviorPair)
+    assert seen == [0.0, 0.0]
+
+    def fake_without_temperature(model, messages_list, schema):
+        return ["unchanged"]
+
+    # fakes with the plain positional LLMFn signature are returned unchanged
+    assert gen.deterministic(fake_without_temperature) is fake_without_temperature
+
+
+def test_generation_uses_default_temperature(harm_spec):
+    temps = []
+    inner = FakeLLM()
+
+    def llm(model, messages_list, schema, temperature=1.0):
+        temps.append(temperature)
+        return inner(model, messages_list, schema)
+
+    generate_condition_items(harm_spec, "A", COUNTS, llm)
+    generate_behavior_pairs(harm_spec, 5, llm)
+    assert temps and set(temps) == {1.0}

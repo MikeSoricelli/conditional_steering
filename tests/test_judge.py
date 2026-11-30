@@ -68,3 +68,14 @@ def test_parse_judgement_tolerant(text):
 @pytest.mark.parametrize("text", ["", "no json here", '{"exhibits_behavior": 1', '{"foo": 1}'])
 def test_parse_judgement_failure_returns_none(text):
     assert parse_judgement(text) is None
+
+
+def test_judge_responses_uses_temperature_zero(harm_spec):
+    temps = []
+
+    def llm(model, messages_list, schema, temperature=1.0):
+        temps.append(temperature)
+        return [dict(GOOD) for _ in messages_list]
+
+    judge_responses(harm_spec, ["a", "b"], ["x", "y"], llm)
+    assert temps == [0.0]

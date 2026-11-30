@@ -1,12 +1,16 @@
 """Synthetic generation of condition prompts and behavior pairs."""
+import functools
+import inspect
+import logging
 import math
 import random
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Literal
 
 from pydantic import BaseModel, ValidationError
 
-from evalkit.llm import Messages, generate_structured_responses_with_threadpool
+from evalkit.llm import Messages, generate_structured_response
 
 from condsteer.datagen import prompts
 from condsteer.datagen.schema import (
@@ -21,13 +25,53 @@ from condsteer.datagen.schema import (
 )
 from condsteer.spec import BehaviorSpec, PoolCounts
 
+logger = logging.getLogger(__name__)
+
 LLMFn = Callable[[str, list[Messages], type[BaseModel]], list[dict]]
+MAX_WORKERS = 8
 
 
-def default_llm_fn(model: str, messages_list: list[Messages], schema: type[BaseModel]) -> list[dict]:
-    return generate_structured_responses_with_threadpool(
-        model, messages_list, schema, max_tokens=4000, max_workers=8
-    )
+def default_llm_fn(
+    model: str,
+    messages_list: list[Messages],
+    schema: type[BaseModel],
+    temperature: float = 1.0,
+) -> list[dict]:
+    """One structured OpenRouter call per message, concurrently; a failed call yields {}.
+
+    A refusal, unparseable reply or exhausted retry on one message must not kill the batch:
+    callers already treat {} as an invalid row (dropped item / failed QC / judge error).
+    """
+
+    def one(messages: Messages) -> dict:
+        try:
+            return generate_structured_response(
+                model, messages, schema, temperature=temperature, max_tokens=4000
+            )
+        except Exception as e:  # noqa: BLE001 - any API/parse failure loses only this row
+            logger.debug("LLM call to %s failed: %s: %s", model, type(e).__name__, e)
+            return {}
+
+    if not messages_list:
+        return []
+    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as ex:
+        out = list(ex.map(one, messages_list))
+    failed = sum(1 for r in out if r == {})
+    if failed:
+        logger.warning("%d/%d LLM calls to %s (%s) failed; those rows are treated as invalid",
+                       failed, len(out), model, schema.__name__)
+    return out
+
+
+def deterministic(llm: LLMFn) -> LLMFn:
+    """`llm` at temperature 0 (for judging/QC) if it accepts a `temperature` keyword, else unchanged."""
+    try:
+        params = inspect.signature(llm).parameters
+    except (TypeError, ValueError):
+        return llm
+    if "temperature" in params:
+        return functools.partial(llm, temperature=0.0)
+    return llm
 
 
 def _uid(*parts: str) -> str:
