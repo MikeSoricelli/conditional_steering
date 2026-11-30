@@ -51,6 +51,8 @@ logger = logging.getLogger(__name__)
 
 STRENGTHS = [0.25, 0.5, 1, 1.5, 2, 3]
 WINDOW = 4
+MAX_JUDGE_ERROR_RATE = 0.20
+JUDGE_SCORER = "behavior_judge"
 STRIDE = 2
 
 
@@ -72,7 +74,7 @@ class RunConfig:
 # ---------- helpers ----------
 
 def _family(model_id: str) -> str:
-    return model_id.split("/", 1)[0]
+    return model_id.removeprefix("openrouter/").split("/", 1)[0]
 
 
 def check_families(spec: BehaviorSpec) -> None:
@@ -133,6 +135,21 @@ class _Model:
             logger.info("loading model %s (%s, %s)", self.name, self.dtype, self.device or "auto")
             self._lm = _cached_model(self.name, self.dtype, self.device)
         return self._lm
+
+
+def _judge_error_counts(log) -> tuple[int, int] | None:
+    """(judge errors, scored samples) in one eval log, or None if its samples are unavailable."""
+    samples = getattr(log, "samples", None)
+    if samples is None and getattr(log, "location", None):
+        from inspect_ai.log import read_eval_log
+
+        samples = read_eval_log(log.location).samples
+    if samples is None:
+        return None
+    scores = [(s.scores or {}).get(JUDGE_SCORER) for s in samples]
+    scores = [sc for sc in scores if sc is not None]
+    errors = sum(bool((sc.metadata or {}).get("judge_error", False)) for sc in scores)
+    return errors, len(scores)
 
 
 # ---------- stages ----------
@@ -279,6 +296,17 @@ def _fold_evals(cfg, model_id, rd, fold, fold_dir, test_ids, steering_dirs, eval
                 raise RuntimeError(
                     f"Inspect eval failed for fold {fold}, mode {mode}, set {eval_set}: "
                     f"statuses {bad or 'no logs returned'}"
+                )
+            counts = [c for c in (_judge_error_counts(r) for r in results) if c is not None]
+            errors, n = sum(c[0] for c in counts), sum(c[1] for c in counts)
+            if not counts:
+                logger.warning("fold %d, mode %s, set %s: no samples in the eval log; judge error "
+                               "rate not checked", fold, mode, eval_set)
+            elif n and errors / n > MAX_JUDGE_ERROR_RATE:
+                raise RuntimeError(
+                    f"fold {fold}, mode {mode}, set {eval_set}: judge error rate {errors / n:.2f} "
+                    f"({errors}/{n}) exceeds {MAX_JUDGE_ERROR_RATE:.2f}; check the judge model and "
+                    f"OPENROUTER_API_KEY (per-sample errors are in the score explanations)"
                 )
 
 

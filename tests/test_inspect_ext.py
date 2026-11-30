@@ -265,3 +265,35 @@ def test_provider_caches_model_and_rejects_bad_args():
         _api(mode="sometimes")
     with pytest.raises(ValueError, match="unknown model args"):
         _api(stearing_dir="typo")
+
+
+def test_inspect_judge_model_name_routes_via_openrouter():
+    from condsteer.inspect_ext.scorer import inspect_judge_model_name
+
+    assert inspect_judge_model_name("anthropic/claude-haiku-4.5") == "openrouter/anthropic/claude-haiku-4.5"
+    assert inspect_judge_model_name("openrouter/anthropic/claude-haiku-4.5") == (
+        "openrouter/anthropic/claude-haiku-4.5"
+    )
+    assert inspect_judge_model_name("mockllm/model") == "mockllm/model"
+
+
+def test_default_scorer_resolves_spec_judge_via_openrouter(items_path, tmp_path, monkeypatch):
+    """The spec's judge_model (an OpenRouter id) must not hit Inspect's native anthropic provider."""
+    import condsteer.inspect_ext.scorer as scorer_mod
+    from inspect_ai.model import ModelOutput
+
+    seen = []
+
+    class FakeJudge:
+        async def generate(self, messages, config):
+            return ModelOutput.from_content(model="fake", content=GOOD)
+
+    def fake_get_model(name, *a, **kw):
+        seen.append(name)
+        return FakeJudge()
+
+    monkeypatch.setattr(scorer_mod, "get_model", fake_get_model)
+    log = _run(steering_eval(items_path, SPEC, ids="a"), tmp_path)
+    assert log.status == "success", log.error
+    assert seen and set(seen) == {"openrouter/anthropic/claude-haiku-4.5"}
+    assert log.samples[0].scores["behavior_judge"].metadata["judge_error"] is False

@@ -15,7 +15,11 @@ uv venv && source .venv/bin/activate
 uv pip install -e ../Inspect_Eval -e ".[dev]"     # evalkit sibling repo + this package
 ```
 
-- `.env`: `OPENROUTER_API_KEY=...` (data generation and judging go through OpenRouter).
+- `.env`: `OPENROUTER_API_KEY=...` (data generation and judging go through OpenRouter). The same key serves
+  evalkit (data generation, QC, sweep judging) and the Inspect judge: spec model ids are OpenRouter ids, and the
+  Inspect scorer routes `judge_model` through Inspect's `openrouter` provider (`anthropic/claude-haiku-4.5` ->
+  `openrouter/anthropic/claude-haiku-4.5`; ids already prefixed `openrouter/` or `mockllm/` pass through).
+  Inspect reads `.env` from the working directory, so run from the repo root.
 - `HF_TOKEN` in the environment, with access to the gated `sorry-bench/sorry-bench-202406` dataset and to the
   model (`mlabonne/Meta-Llama-3.1-8B-Instruct-abliterated`).
 
@@ -27,7 +31,7 @@ See `specs/harm_refusal.yaml`. Fields:
 |---|---|
 | `name`, `model` | spec name; HF model to steer (`--model` overrides) |
 | `generator_model`, `pool_b_generator_model` | OpenRouter models writing Pool A / Pool B; must differ from each other |
-| `judge_model` | OpenRouter judge; its provider prefix must differ from both generators |
+| `judge_model` | OpenRouter judge id; its provider prefix (after an optional `openrouter/`) must differ from both generators |
 | `condition` | `name`, `definition`, and 3+ each of `positive_examples`, `negative_examples`, `borderline_examples` |
 | `behavior` | `name`, `definition`, `target_example`, `non_target_example` |
 | `counts` (optional) | `pool_a`/`pool_b` as `{pairs, standalone_pos, borderline}`, plus `behavior`, `external_pos`, `external_neg` |
@@ -86,6 +90,8 @@ runs/<run>/
   | `pass_coherence` | coherence >= 0.9 |
   | `all_pass` | all four |
 
+- A fold fails (no `DONE`, run stops) if more than 20% of any eval's samples are judge errors, so a broken
+  judge (bad key, wrong model id) cannot produce an all-NaN summary that looks like a finished run.
 - The run prints `GAP` flags when heldout and Pool B differ by more than 10 pp on any rate (a sign of
   generator-specific overfitting).
 - Browse samples: `inspect view --log-dir runs/<run>/fold_0/logs/<mode>_<eval_set>`.

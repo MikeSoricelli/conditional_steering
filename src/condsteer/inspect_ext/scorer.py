@@ -12,6 +12,20 @@ from condsteer.spec import load_spec
 
 JUDGE_ERROR_VALUE = -1  # sentinel for both keys; excluded from judged_mean, counted by judge_errors
 JUDGE_CONFIG = GenerateConfig(temperature=0.0, max_tokens=400)
+# Model names passed to Inspect unchanged; everything else is an OpenRouter id (as in the spec).
+_PASSTHROUGH_PREFIXES = ("openrouter/", "mockllm/")
+
+
+def inspect_judge_model_name(name: str) -> str:
+    """Inspect model name for a spec judge id.
+
+    Spec model ids are OpenRouter ids (`anthropic/claude-haiku-4.5`); handed to Inspect as-is they
+    would select Inspect's native provider (wrong API key, wrong model id). Route them through
+    Inspect's `openrouter` provider (reads OPENROUTER_API_KEY) unless already prefixed.
+    """
+    if name.startswith(_PASSTHROUGH_PREFIXES):
+        return name
+    return f"openrouter/{name}"
 
 
 @metric
@@ -47,7 +61,7 @@ def _to_chat(messages: list[dict[str, str]]):
 @scorer(metrics={"behavior": [judged_mean(), judge_errors()], "coherent": [judged_mean()]})
 def behavior_judge(spec_path: str, judge_model: str | None = None):
     spec = load_spec(spec_path)
-    model_name = judge_model or spec.judge_model
+    model_name = inspect_judge_model_name(judge_model or spec.judge_model)
 
     async def score(state: TaskState, target: Target) -> Score:
         item = PromptItem(**state.metadata)

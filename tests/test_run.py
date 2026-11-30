@@ -72,16 +72,22 @@ def raising_llm(model, messages_list, schema):
 class StubEval:
     """Stands in for inspect_ai.eval: records calls, writes a marker into log_dir, returns success."""
 
-    def __init__(self, status="success"):
+    def __init__(self, status="success", judge_errors=0, n_samples=10):
         self.calls: list[dict] = []
         self.status = status
+        self.judge_errors, self.n_samples = judge_errors, n_samples
 
     def __call__(self, task, model, model_args, log_dir, display, max_tokens):
         self.calls.append(dict(task=task, model=model, model_args=model_args, log_dir=log_dir,
                                display=display, max_tokens=max_tokens))
         Path(log_dir).mkdir(parents=True, exist_ok=True)
         (Path(log_dir) / "stub.marker").write_text("")
-        return [SimpleNamespace(status=self.status)]
+        samples = [
+            SimpleNamespace(scores={"behavior_judge": SimpleNamespace(
+                metadata={"judge_error": k < self.judge_errors})})
+            for k in range(self.n_samples)
+        ]
+        return [SimpleNamespace(status=self.status, samples=samples)]
 
 
 def write_spec(tmp_path, **overrides) -> str:
@@ -137,6 +143,9 @@ def test_family_constraint_raises(tmp_path):
     with pytest.raises(ValueError, match="family"):
         run_experiment(cfg, llm=raising_llm, eval_fn=StubEval())
     cfg.spec_path = write_spec(tmp_path, judge_model="google/gemini-judge")
+    with pytest.raises(ValueError, match="family"):
+        run_experiment(cfg, llm=raising_llm, eval_fn=StubEval())
+    cfg.spec_path = write_spec(tmp_path, judge_model="openrouter/openai/gpt-judge")
     with pytest.raises(ValueError, match="family"):
         run_experiment(cfg, llm=raising_llm, eval_fn=StubEval())
     cfg.spec_path = write_spec(tmp_path, pool_b_generator_model="openai/gpt-test")
@@ -223,6 +232,20 @@ def test_failed_eval_raises_and_leaves_fold_incomplete(tmp_path, fake_summary):
         run_experiment(cfg, llm=FakeLLM(), eval_fn=StubEval(status="error"))
     assert not (Path(cfg.run_dir) / "fold_0/DONE").exists()
     assert fake_summary == []
+
+
+def test_judge_error_rate_fails_fold(tmp_path, fake_summary):
+    cfg = make_cfg(tmp_path)
+    with pytest.raises(RuntimeError, match=r"fold 0.*none.*heldout.*judge error rate 0\.30"):
+        run_experiment(cfg, llm=FakeLLM(), eval_fn=StubEval(judge_errors=3, n_samples=10))
+    assert not (Path(cfg.run_dir) / "fold_0/DONE").exists()
+    assert fake_summary == []
+
+
+def test_judge_error_rate_at_threshold_passes(tmp_path, fake_summary):
+    cfg = make_cfg(tmp_path)
+    run_experiment(cfg, llm=FakeLLM(), eval_fn=StubEval(judge_errors=2, n_samples=10))
+    assert (Path(cfg.run_dir) / "fold_1/DONE").exists()
 
 
 def test_config_mismatch_raises(tmp_path, fake_summary):
