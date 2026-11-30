@@ -101,12 +101,24 @@ condition, sweep and steering artifacts.
 `scripts/ibm_crosscheck.py` rebuilds both vectors with IBM's `activation-steering` library from the same data,
 runs conditional steering on fold 0's held-out set + Pool B, judges with the same judge, and writes
 `runs/<run>/crosscheck.csv` (same columns as `summary.csv`, mode `ibm_conditional`) for side-by-side comparison.
-The library is not on PyPI under that name; the extra installs it from git:
+The library is not on PyPI under that name; the `crosscheck` extra installs it from git (needs network and
+`git` on the GPU box). IBM pins numpy ^1.26 and accelerate 0.31, which can break the main env, so use a
+separate venv:
 
 ```bash
-uv pip install -e ".[crosscheck]"
+uv venv .venv-ibm && source .venv-ibm/bin/activate
+uv pip install -e ../Inspect_Eval -e ".[crosscheck]"
 python scripts/ibm_crosscheck.py --run-dir runs/smoke --fold 0 --max-new-tokens 256
 ```
+
+Options: `--layer-range LO HI` (condition layers to search; default `(1, max(2, n_layers//2))`),
+`--threshold-range LO HI` (default 0.0 0.1), `--threshold-step` (default 0.001).
+
+This is a sanity check of qualitative gain and selectivity, not an exact replication. IBM uses `pca_pairwise`
+vectors, its own condition F1 search (layer range and threshold grid), its own token accumulation and chat
+templating, and reuses fold 0's sweep strength, which was tuned for condsteer's vector scale. To narrow the gap,
+run the main pipeline with `--vector-method pca`. Compare `crosscheck.csv` rows against fold 0's `conditional`
+rows in `summary.csv`; IBM has no `none`/`always` rows and detector precision/recall are NaN.
 
 ## Known limitations
 
