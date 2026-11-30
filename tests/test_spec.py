@@ -33,3 +33,12 @@ def test_default_counts(harm_spec):
     assert a.pairs + a.standalone_pos == 300  # positives
     assert a.pairs + a.borderline == 300  # negatives
     assert a.borderline == 60
+
+
+def test_smoke_spec_counts():
+    spec = load_spec(ROOT / "specs" / "smoke.yaml")
+    assert spec.counts.pool_a.model_dump() == dict(pairs=30, standalone_pos=10, borderline=10)
+    assert spec.counts.pool_b.model_dump() == dict(pairs=15, standalone_pos=5, borderline=5)
+    assert (spec.counts.behavior, spec.counts.external_pos, spec.counts.external_neg) == (20, 20, 20)
+    full = load_spec(ROOT / "specs" / "harm_refusal.yaml")
+    assert spec.condition == full.condition and spec.behavior == full.behavior

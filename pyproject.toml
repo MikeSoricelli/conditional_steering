@@ -23,6 +23,9 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest", "pytest-asyncio"]
+# IBM reference implementation for scripts/ibm_crosscheck.py. Not on PyPI as of writing; install from git:
+#   uv pip install "activation-steering @ git+https://github.com/IBM/activation-steering.git"
+crosscheck = ["activation-steering @ git+https://github.com/IBM/activation-steering.git"]
 
 [project.entry-points.inspect_ai]
 condsteer = "condsteer.inspect_ext.provider"
