@@ -190,6 +190,11 @@ def _cached_acts(path: Path, ids: list[str], fn: Callable[[], torch.Tensor]) -> 
     if not path.exists():
         logger.info("computing activations -> %s", path.name)
         acts = fn()
+        if not torch.isfinite(acts).all():
+            rows = (~torch.isfinite(acts)).flatten(1).any(1).nonzero().flatten().tolist()
+            bad = [ids[i] for i in rows]
+            raise ValueError(f"non-finite activations for {path.name} (rows {bad[:10]}); "
+                             "try --dtype float32 or check the model")
         _atomic(path, lambda p: torch.save({"ids": ids, "acts": acts}, p))
     d = torch.load(path)
     if d["ids"] != ids:

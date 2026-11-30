@@ -2,7 +2,9 @@ import pytest
 import torch
 
 from condsteer.steering.activations import (
+    _capture_layers,
     cached,
+    masked_mean,
     position_ids_from_mask,
     prompt_activations,
     response_activations,
@@ -59,3 +61,27 @@ def test_cached_skips_recompute(tmp_path):
 
     second = cached(p, boom)
     assert torch.equal(first, second)
+
+
+def test_prompt_mean_is_over_content_tokens_only(tiny_model):
+    """The mean excludes BOS / chat-template tokens (they would make the score track prompt length)."""
+    from condsteer.steering.model import encode_prompts_with_content_mask
+
+    lm = tiny_model
+    prompts = ["short", "this is a much longer prompt " * 3]
+    ids, attn, content = encode_prompts_with_content_mask(lm, prompts)
+    acts = _capture_layers(lm, ids, attn)
+    w = content.float()[:, None, :, None]
+    expected = (acts * w).sum(2) / w.sum(2)
+    out = prompt_activations(lm, prompts, batch_size=2)
+    assert torch.allclose(out, expected, atol=1e-5)
+    all_tokens = masked_mean(acts, attn)
+    assert not torch.allclose(out, all_tokens, atol=1e-3)  # non-vacuous: BOS/template are excluded
+
+
+def test_masked_mean_ignores_nan_at_masked_positions():
+    acts = torch.ones(1, 2, 3, 4)
+    acts[0, :, 0, :] = float("nan")  # e.g. a pad position
+    mask = torch.tensor([[0, 1, 1]])
+    out = masked_mean(acts, mask)
+    assert torch.isfinite(out).all() and torch.allclose(out, torch.ones(1, 2, 4))

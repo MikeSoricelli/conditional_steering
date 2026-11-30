@@ -7,7 +7,12 @@ from typing import Callable, Literal
 
 import torch
 
-from condsteer.steering.model import LoadedModel, encode_prompt_response, encode_prompts
+from condsteer.steering.model import (
+    LoadedModel,
+    encode_prompt_response,
+    encode_prompts,
+    encode_prompts_with_content_mask,
+)
 
 
 def position_ids_from_mask(attention_mask: torch.Tensor) -> torch.Tensor:
@@ -52,20 +57,30 @@ def _capture_layers(
     return torch.stack(captured, dim=1)  # type: ignore[arg-type]
 
 
-def masked_mean(acts: torch.Tensor, attention_mask: torch.Tensor) -> torch.Tensor:
-    """Mean over non-pad positions. acts [B, L, T, d], mask [B, T] -> [B, L, d]."""
-    m = attention_mask.cpu().float()[:, None, :, None]
-    return (acts * m).sum(2) / m.sum(2)
+def masked_mean(acts: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+    """Mean over masked-in positions. acts [B, L, T, d], mask [B, T] -> [B, L, d].
+
+    Masked-out positions are zeroed with torch.where (not multiplied), so NaN/inf there cannot leak.
+    """
+    m = mask.cpu().bool()[:, None, :, None]
+    total = torch.where(m, acts, torch.zeros((), dtype=acts.dtype)).sum(2)
+    return total / m.sum(2).clamp(min=1).to(acts.dtype)
 
 
 def prompt_mean_activations(
     lm: LoadedModel,
     input_ids: torch.Tensor,
     attention_mask: torch.Tensor,
+    content_mask: torch.Tensor,
     layers: list[int] | None = None,
 ) -> torch.Tensor:
-    """[B, len(layers), d]: the "mean" reduction of prompt_activations on pre-encoded prompts."""
-    return masked_mean(_capture_layers(lm, input_ids, attention_mask, layers), attention_mask)
+    """[B, len(layers), d]: mean over the user-content tokens (see encode_prompts_with_content_mask).
+
+    The single reduction shared by condition training (prompt_activations "mean") and detection
+    (generate._detect), so the learned threshold applies to exactly the same quantity.
+    """
+    acts = _capture_layers(lm, input_ids, attention_mask, layers)
+    return masked_mean(acts, content_mask)
 
 
 def prompt_activations(
@@ -74,15 +89,17 @@ def prompt_activations(
     reduce: Literal["mean", "last"] = "mean",
     batch_size: int = 16,
 ) -> torch.Tensor:
-    """[n, n_layers, d_model]: mean over non-pad tokens (or last token) of the formatted prompt."""
+    """[n, n_layers, d_model]: mean over user-content tokens (or last token) of the formatted prompt."""
     out = []
     for s in range(0, len(prompts), batch_size):
-        ids, mask = encode_prompts(lm, prompts[s : s + batch_size])
-        acts = _capture_layers(lm, ids, mask)  # [B, L, T, d]
+        batch = prompts[s : s + batch_size]
         if reduce == "last":
+            ids, mask = encode_prompts(lm, batch)
+            acts = _capture_layers(lm, ids, mask)  # [B, L, T, d]
             out.append(acts[:, :, -1, :])  # left padding: last position is real
         else:
-            out.append(masked_mean(acts, mask))
+            ids, mask, content = encode_prompts_with_content_mask(lm, batch)
+            out.append(prompt_mean_activations(lm, ids, mask, content))
     return torch.cat(out, dim=0)
 
 

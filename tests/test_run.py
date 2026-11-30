@@ -270,6 +270,16 @@ def test_pools_deduped_against_spec_examples_and_pool_a(tmp_path, fake_summary, 
     assert sorted(seen["B"]) == sorted(examples + pool_a)
 
 
+def test_cached_acts_rejects_non_finite(tmp_path):
+    import torch
+
+    bad = torch.zeros(2, 3, 4)
+    bad[1, 0, 0] = float("nan")
+    with pytest.raises(ValueError, match="non-finite"):
+        run_mod._cached_acts(tmp_path / "x.pt", ["a", "b"], lambda: bad)
+    assert not (tmp_path / "x.pt").exists()
+
+
 def test_config_mismatch_raises(tmp_path, fake_summary):
     cfg = make_cfg(tmp_path)
     run_experiment(cfg, llm=FakeLLM(), eval_fn=StubEval())

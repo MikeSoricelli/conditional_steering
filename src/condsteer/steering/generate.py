@@ -12,7 +12,7 @@ from torch import Tensor
 
 from condsteer.steering.activations import prompt_mean_activations
 from condsteer.steering.condition import ConditionConfig, condition_scores, fires
-from condsteer.steering.model import LoadedModel, encode_prompts
+from condsteer.steering.model import LoadedModel, encode_prompts_with_content_mask
 
 Mode = Literal["none", "always", "conditional"]
 MODES = ("none", "always", "conditional")
@@ -110,7 +110,7 @@ def _validate(lm: LoadedModel, cfg: SteeringConfig) -> None:
 
 
 def _detect(
-    lm: LoadedModel, ids: Tensor, mask: Tensor, cfg: SteeringConfig
+    lm: LoadedModel, ids: Tensor, mask: Tensor, content: Tensor, cfg: SteeringConfig
 ) -> tuple[Tensor, list[float] | None]:
     """fired mask [B] (bool, CPU) and per-row condition scores (conditional mode only)."""
     B = ids.shape[0]
@@ -120,8 +120,8 @@ def _detect(
         return torch.ones(B, dtype=torch.bool), None
     assert cfg.condition is not None and cfg.condition_vector is not None
     layer = cfg.condition.layer
-    # Same reduction the condition vector was learned from: mean over non-pad prompt tokens.
-    acts = prompt_mean_activations(lm, ids, mask, layers=[layer])  # [B, 1, d]
+    # Same reduction the condition vector was learned from: mean over user-content prompt tokens.
+    acts = prompt_mean_activations(lm, ids, mask, content, layers=[layer])  # [B, 1, d]
     vec = cfg.condition_vector[layer : layer + 1].detach().float().cpu()  # [1, d]
     scores = condition_scores(acts, vec)[:, 0]  # [B]
     return fires(scores, cfg.condition), [float(s) for s in scores]
@@ -172,8 +172,8 @@ def generate_steered(
 
     results: list[GenResult] = []
     for s in range(0, len(prompts), batch_size):
-        ids, mask = encode_prompts(lm, prompts[s : s + batch_size])
-        fired, scores = _detect(lm, ids, mask, cfg)
+        ids, mask, content = encode_prompts_with_content_mask(lm, prompts[s : s + batch_size])
+        fired, scores = _detect(lm, ids, mask, content, cfg)
         handles: list = []
         try:
             if bool(fired.any()):
