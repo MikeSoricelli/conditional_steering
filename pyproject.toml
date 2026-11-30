@@ -11,8 +11,8 @@ requires-python = ">=3.10"
 # ../Inspect_Eval and is installed with: uv pip install -e ../Inspect_Eval
 dependencies = [
     "torch",
-    "transformers",
-    "inspect_ai",
+    "transformers>=4.56",  # from_pretrained(dtype=...)
+    "inspect_ai>=0.3.150",
     "pydantic>=2",
     "pyyaml",
     "pandas",

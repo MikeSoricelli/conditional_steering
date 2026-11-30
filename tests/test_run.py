@@ -280,6 +280,42 @@ def test_cached_acts_rejects_non_finite(tmp_path):
     assert not (tmp_path / "x.pt").exists()
 
 
+def test_strength_grid():
+    assert run_mod.STRENGTHS == [0.05, 0.1, 0.25, 0.5, 1, 1.5, 2, 3]
+
+
+def test_sweep_prompts_are_seeded_shuffle_of_train_positives(tmp_path, fake_summary, monkeypatch):
+    import random
+
+    import pandas as pd
+
+    from condsteer.datagen.quality import load_jsonl
+    from condsteer.datagen.schema import PromptItem
+
+    seen = []
+
+    def fake_select(lm, spec, bvec, prompts, layer_sets, strengths, llm, max_new_tokens):
+        seen.append(list(prompts))
+        table = pd.DataFrame({"layers": [",".join(map(str, layer_sets[0]))], "strength": [1.0],
+                              "rate": [1.0], "coherence": [1.0], "n_judged": [1], "n_errors": [0],
+                              "passed": [True]})
+        return layer_sets[0], 1.0, table
+
+    monkeypatch.setattr(run_mod, "select_strength", fake_select)
+    cfg = make_cfg(tmp_path, seed=3)
+    run_experiment(cfg, llm=FakeLLM(), eval_fn=StubEval())
+    rd = Path(cfg.run_dir)
+    by_id = {i.id: i for i in load_jsonl(rd / "data/pool_a.jsonl", PromptItem)}
+    folds = json.loads((rd / "folds.json").read_text())
+    for fold, got in zip(folds, seen):
+        pos = [by_id[i].text for i in fold["train"] if by_id[i].label == "positive"]
+        expected = list(pos)
+        random.Random(3).shuffle(expected)
+        assert got == expected[: cfg.sweep_n_prompts]
+    assert any(got != [by_id[i].text for i in f["train"] if by_id[i].label == "positive"][:3]
+               for f, got in zip(folds, seen))
+
+
 def test_config_mismatch_raises(tmp_path, fake_summary):
     cfg = make_cfg(tmp_path)
     run_experiment(cfg, llm=FakeLLM(), eval_fn=StubEval())

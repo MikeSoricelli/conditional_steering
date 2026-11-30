@@ -49,7 +49,7 @@ from condsteer.sweep import select_strength
 
 logger = logging.getLogger(__name__)
 
-STRENGTHS = [0.25, 0.5, 1, 1.5, 2, 3]
+STRENGTHS = [0.05, 0.1, 0.25, 0.5, 1, 1.5, 2, 3]
 WINDOW = 4
 MAX_JUDGE_ERROR_RATE = 0.20
 JUDGE_SCORER = "behavior_judge"
@@ -241,6 +241,7 @@ def _fold_sweep(cfg, spec, fold_dir: Path, items, train_ids, bvec, model: _Model
     if not path.exists():
         by_id = {it.id: it for it in items}
         prompts = [by_id[i].text for i in train_ids if by_id[i].label == "positive"]
+        random.Random(cfg.seed).shuffle(prompts)  # don't let train-id order pick the sweep subset
         prompts = prompts[: cfg.sweep_n_prompts]
         lm = model.get()
         logger.info("%s strength sweep on %d prompts", fold_dir.name, len(prompts))

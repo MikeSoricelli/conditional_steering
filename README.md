@@ -52,6 +52,11 @@ Flags: `--k 5` folds, `--model HF_ID`, `--no-external`, `--vector-method {mean_d
 `--device`. Expected runtime: about 2-3 h on one A100 80GB for the full spec; `specs/smoke.yaml` (about 15 min)
 is a small end-to-end version.
 
+Per fold, the behavior sweep runs `always`-mode steering on a seeded shuffle (`seed`) of up to 50 training
+positives, over windows of 4 middle-third layers (stride 2) x strengths `0.05, 0.1, 0.25, 0.5, 1, 1.5, 2, 3`
+(multiples of the mean activation norm), and picks the weakest config with behavior rate >= 0.9 and coherence
+>= 0.9 (`sweep.csv`).
+
 ### First run on the GPU box
 
 1. `condsteer run specs/smoke.yaml --run-dir runs/smoke --k 2` finishes and writes `runs/smoke/summary.csv`;
