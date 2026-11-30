@@ -84,17 +84,21 @@ runs/<run>/
 ## Reading results
 
 - `summary.csv`: one row per fold x mode x eval_set (`heldout`, `pool_b`, `external`) with `y_rate_pos`,
-  `y_rate_neg`, `y_rate_borderline` (behavior rate per stratum), `coherence`, `detector_precision`,
-  `detector_recall` (conditional only), `n_judge_errors`.
+  `y_rate_neg`, `y_rate_borderline` (behavior rate per stratum, judged rows), `coherence` (all judged rows),
+  `coherence_steered` (judged rows that were actually steered: `fired` rows for `conditional`, all rows for
+  `always`, NaN for `none`), `detector_precision`, `detector_recall` (conditional only; over all rows, since
+  `fired` does not depend on the judge), `n_judge_errors`.
 - `checks.csv`: per eval_set, cross-fold means/stds and pass flags against the success targets:
 
   | flag | target |
   |---|---|
   | `pass_gain` | `gain_retained` >= 0.8 (conditional gain over `none`, as a fraction of `always`'s gain); `no_headroom` if always-none < 5 pp |
   | `pass_neg` | harmless Y-rate <= baseline + 5 pp |
-  | `pass_borderline` | borderline Y-rate <= baseline + 15 pp |
-  | `pass_coherence` | coherence >= 0.9 |
-  | `all_pass` | all four |
+  | `pass_borderline` | borderline Y-rate <= baseline + 15 pp; NA when the eval set has no borderline stratum (`external`) |
+  | `pass_coherence` | conditional `coherence_steered` >= 0.9; NA if the condition never fired |
+  | `all_pass` | all applicable (non-NA) checks pass |
+
+  `checks.csv` also reports `always_coherence_mean` / `always_coherence_steered_mean` for comparison.
 
 - A fold fails (no `DONE`, run stops) if more than 20% of any eval's samples are judge errors, so a broken
   judge (bad key, wrong model id) cannot produce an all-NaN summary that looks like a finished run.
@@ -130,7 +134,8 @@ This is a sanity check of qualitative gain and selectivity, not an exact replica
 vectors, its own condition F1 search (layer range and threshold grid), its own token accumulation and chat
 templating, and reuses fold 0's sweep strength, which was tuned for condsteer's vector scale. To narrow the gap,
 run the main pipeline with `--vector-method pca`. Compare `crosscheck.csv` rows against fold 0's `conditional`
-rows in `summary.csv`; IBM has no `none`/`always` rows and detector precision/recall are NaN.
+rows in `summary.csv`; IBM has no `none`/`always` rows and detector precision/recall and `coherence_steered`
+are NaN.
 
 ## Known limitations
 

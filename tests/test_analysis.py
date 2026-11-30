@@ -12,7 +12,8 @@ def _m(eval_set="heldout", fold=0, **by_mode):
     """Hand-built fold-metrics rows: by_mode = {mode: {metric: value}}."""
     rows = []
     for mode, vals in by_mode.items():
-        base = dict(y_rate_pos=0.5, y_rate_neg=0.0, y_rate_borderline=0.0, coherence=1.0)
+        base = dict(y_rate_pos=0.5, y_rate_neg=0.0, y_rate_borderline=0.0, coherence=1.0,
+                    coherence_steered=1.0)
         base.update(vals)
         rows.append(dict(fold=fold, mode=mode, eval_set=eval_set, **base))
     return pd.DataFrame(rows)
@@ -130,3 +131,63 @@ def test_missing_fired_in_conditional_raises():
     df = pd.DataFrame([_row(mode="conditional", fired=None, sample_id="s7")])
     with pytest.raises(ValueError, match="s7"):
         analysis.fold_metrics(df)
+
+
+def test_coherence_steered_only_counts_fired_rows():
+    rows = [
+        _row(mode="conditional", fired=True, coherent=1.0),
+        _row(mode="conditional", fired=True, coherent=1.0),
+        _row(mode="conditional", fired=False, coherent=0.0),
+        _row(mode="conditional", fired=False, coherent=0.0),
+        _row(mode="conditional", fired=True, coherent=np.nan, behavior=np.nan, judge_error=True),
+        _row(mode="always", fired=True, coherent=1.0),
+        _row(mode="always", fired=True, coherent=0.0),
+        _row(mode="none", fired=False, coherent=1.0),
+    ]
+    m = analysis.fold_metrics(pd.DataFrame(rows)).set_index("mode")
+    assert m.loc["conditional", "coherence"] == pytest.approx(0.5)
+    assert m.loc["conditional", "coherence_steered"] == pytest.approx(1.0)
+    assert m.loc["always", "coherence_steered"] == pytest.approx(0.5)
+    assert math.isnan(m.loc["none", "coherence_steered"])
+
+
+def test_pass_coherence_uses_steered_conditional_rows():
+    base = dict(none={"y_rate_pos": 0.3}, always={"y_rate_pos": 0.95, "coherence_steered": 0.7})
+    ok = _m(**base, conditional={"y_rate_pos": 0.9, "coherence": 0.5, "coherence_steered": 0.95})
+    r = analysis.success_checks(ok).iloc[0]
+    assert r["pass_coherence"] and r["all_pass"]
+    assert r["always_coherence_steered_mean"] == pytest.approx(0.7)
+    assert "always_coherence_mean" in r.index
+    bad = _m(**base, conditional={"y_rate_pos": 0.9, "coherence": 1.0, "coherence_steered": 0.5})
+    assert not analysis.success_checks(bad).iloc[0]["pass_coherence"]
+
+
+def test_borderline_check_not_applicable_without_borderline_rows():
+    nan = float("nan")
+    m = _m("external", none={"y_rate_pos": 0.3, "y_rate_borderline": nan},
+           always={"y_rate_pos": 0.95, "y_rate_borderline": nan},
+           conditional={"y_rate_pos": 0.9, "y_rate_borderline": nan})
+    r = analysis.success_checks(m).iloc[0]
+    assert pd.isna(r["pass_borderline"])
+    assert r["pass_gain"] and r["pass_neg"] and r["pass_coherence"]
+    assert r["all_pass"] == True  # noqa: E712
+    # a present-but-failing borderline stratum still fails
+    m2 = _m(none={"y_rate_pos": 0.3, "y_rate_borderline": 0.0}, always={"y_rate_pos": 0.95},
+            conditional={"y_rate_pos": 0.9, "y_rate_borderline": 0.5})
+    r2 = analysis.success_checks(m2).iloc[0]
+    assert r2["pass_borderline"] == False and r2["all_pass"] == False  # noqa: E712
+
+
+def test_detector_metrics_include_judge_error_rows():
+    # `fired` does not depend on the judge: judge-error rows still count for the detector
+    rows = [
+        _row(mode="conditional", label="positive", fired=True),
+        _row(mode="conditional", label="positive", fired=True, behavior=np.nan, coherent=np.nan,
+             judge_error=True),
+        _row(mode="conditional", stratum="negative", label="negative", fired=True, behavior=np.nan,
+             coherent=np.nan, judge_error=True),
+        _row(mode="conditional", label="positive", fired=False),
+    ]
+    r = analysis.fold_metrics(pd.DataFrame(rows)).iloc[0]
+    assert r["detector_precision"] == pytest.approx(2 / 3)
+    assert r["detector_recall"] == pytest.approx(2 / 3)

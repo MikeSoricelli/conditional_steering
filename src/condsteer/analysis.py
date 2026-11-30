@@ -13,7 +13,7 @@ import pandas as pd  # noqa: E402
 SCORER = "behavior_judge"
 MODES = ["none", "always", "conditional"]
 EVAL_SETS = ["heldout", "pool_b", "external"]
-RATE_METRICS = ["y_rate_pos", "y_rate_neg", "y_rate_borderline", "coherence"]
+RATE_METRICS = ["y_rate_pos", "y_rate_neg", "y_rate_borderline", "coherence", "coherence_steered"]
 EPS = 1e-9
 HEADROOM_MIN = 0.05
 GAIN_MIN = 0.8
@@ -69,22 +69,28 @@ def fold_metrics(df: pd.DataFrame) -> pd.DataFrame:
     for (fold, mode, eval_set), g in df.groupby(["fold", "mode", "eval_set"], sort=True):
         ok = g[~g["judge_error"]]
         prec = rec = np.nan
+        steered = ok.iloc[0:0]  # mode none: nothing steered
+        if mode == "always":
+            steered = ok
         if mode == "conditional":
             missing = g[g["fired"].isna()]
             if len(missing):
                 ids = missing["sample_id"].tolist() if "sample_id" in missing else missing.index.tolist()
                 raise ValueError(f"conditional sample(s) {ids} (fold {fold}, {eval_set}) have no 'fired' value")
-            pos = ok["label"] == "positive"
-            fired = ok["fired"].astype(bool)  # None already rejected above
+            # Detection does not depend on the judge: score it on every row, judged or not.
+            pos = g["label"] == "positive"
+            fired = g["fired"].astype(bool)  # None already rejected above
             tp = (pos & fired).sum()
             prec = tp / fired.sum() if fired.sum() else np.nan
             rec = tp / pos.sum() if pos.sum() else np.nan
+            steered = ok[ok["fired"].astype(bool)]
         rows.append(dict(
             fold=fold, mode=mode, eval_set=eval_set,
             y_rate_pos=_stratum_rate(ok, "positive"),
             y_rate_neg=_stratum_rate(ok, "negative"),
             y_rate_borderline=_stratum_rate(ok, "borderline"),
             coherence=ok["coherent"].mean(),
+            coherence_steered=steered["coherent"].mean(),
             detector_precision=prec, detector_recall=rec,
             n_judge_errors=int(g["judge_error"].sum()),
         ))
@@ -116,14 +122,19 @@ def success_checks(metrics: pd.DataFrame) -> pd.DataFrame:
         no_headroom = bool(headroom < HEADROOM_MIN - EPS)
         gain = np.nan if no_headroom or np.isnan(headroom) else (cond_pos - none_pos) / headroom
         pass_neg = mean("conditional", "y_rate_neg") <= mean("none", "y_rate_neg") + NEG_TOL + EPS
-        pass_bl = (mean("conditional", "y_rate_borderline")
-                   <= mean("none", "y_rate_borderline") + BORDERLINE_TOL + EPS)
-        pass_coh = mean("conditional", "coherence") >= COHERENCE_MIN - EPS
+        bl_cond, bl_none = mean("conditional", "y_rate_borderline"), mean("none", "y_rate_borderline")
+        if np.isnan(bl_cond) and np.isnan(bl_none):
+            pass_bl = pd.NA  # no borderline stratum in this eval set (e.g. external): not applicable
+        else:
+            pass_bl = bool(bl_cond <= bl_none + BORDERLINE_TOL + EPS)
+        # Coherence of steered outputs only: unsteered conditional rows would dilute degradation.
+        coh = mean("conditional", "coherence_steered")
+        pass_coh = pd.NA if np.isnan(coh) else bool(coh >= COHERENCE_MIN - EPS)  # NA: never fired
         pass_gain = bool(gain >= GAIN_MIN - EPS) if not np.isnan(gain) else False
-        row = dict(eval_set=eval_set, gain_retained=gain, no_headroom=no_headroom,
-                   pass_gain=pass_gain, pass_neg=bool(pass_neg), pass_borderline=bool(pass_bl),
-                   pass_coherence=bool(pass_coh))
-        row["all_pass"] = bool(pass_gain and pass_neg and pass_bl and pass_coh)
+        checks = dict(pass_gain=pass_gain, pass_neg=bool(pass_neg), pass_borderline=pass_bl,
+                      pass_coherence=pass_coh)
+        row = dict(eval_set=eval_set, gain_retained=gain, no_headroom=no_headroom, **checks)
+        row["all_pass"] = all(bool(v) for v in checks.values() if not pd.isna(v))  # NA = not applicable
         for mode in MODES:
             for metric in RATE_METRICS:
                 row[f"{mode}_{metric}_mean"] = mean(mode, metric)
