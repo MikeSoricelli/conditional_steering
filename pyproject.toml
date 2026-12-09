@@ -33,6 +33,9 @@ condsteer = "condsteer.inspect_ext.provider"
 [project.scripts]
 condsteer = "condsteer.run:main"
 
+[tool.hatch.metadata]
+allow-direct-references = true  # crosscheck extra uses a git URL
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/condsteer"]
 
